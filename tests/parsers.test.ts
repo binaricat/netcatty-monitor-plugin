@@ -38,7 +38,7 @@ import {
 
 const HOST_EXEC_MAX_BYTES = 8192;
 
-test('EVERY POSIX shell collector builder passes /bin/sh -n syntax check', () => {
+test('EVERY POSIX shell collector builder passes /bin/sh -n syntax check', { skip: process.platform === 'win32' }, () => {
   const posixCommands: Array<[string, string]> = [
     ['buildPrimaryStatsCommand', buildPrimaryStatsCommand()],
     ['buildLinuxDiskCommand', buildLinuxDiskCommand()],
@@ -370,9 +370,12 @@ test('healthChecks validation, parsing, normalization, and Session Uptime SLA', 
     enabled: true,
   });
   assert.match(deadProcCmd, /\[n\]onexistent_netcatty_probe_xyz999/);
-  const deadRes = spawnSync('/bin/sh', ['-c', deadProcCmd], { encoding: 'utf8' });
-  assert.equal(deadRes.status, 0);
-  assert.match(deadRes.stdout, /PROC:DOWN:0/);
+  assert.doesNotMatch(deadProcCmd, /'nonexistent_netcatty_probe_xyz999'/);
+  if (process.platform !== 'win32') {
+    const deadRes = spawnSync('/bin/sh', ['-c', deadProcCmd], { encoding: 'utf8' });
+    assert.equal(deadRes.status, 0);
+    assert.match(deadRes.stdout, /PROC:DOWN:0/);
+  }
 
   const auditCmd = buildSystemAuditCommand();
   assert.match(auditCmd, /not seeing messages\|Permission denied\|No journal files/);

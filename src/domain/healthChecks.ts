@@ -90,17 +90,26 @@ export function buildHealthCheckCommand(check: HostHealthCheck, osFamily: Monito
     ].join(' ');
   }
 
-  // Bracket-escape the first character so `pgrep -f` never self-matches the parent `sh -c` invocation.
+  // Split target across adjacent single-quoted literals so the full target string never appears
+  // contiguously in `/proc/*/cmdline` of `sh -c`, and bracket-escape the first char for `pgrep -f`.
+  const splitTarget = target.length > 1 ? `'${target[0]}''${target.slice(1)}'` : `'${target}'`;
   const regexEscaped = target.replace(/[.+*?^$()[\]{}|\\]/g, '\\$&');
   const nonSelfPattern = `[${regexEscaped[0]}]${regexEscaped.slice(1)}`;
+  const pgrepFallback =
+    target.length > 1
+      ? `if [ "\${c:-0}" -le 0 ]; then c=$(pgrep -f -- '${nonSelfPattern}' 2>/dev/null | grep -vx "$$" | wc -l | tr -d ' '); fi;`
+      : '';
   return [
-    `if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet -- '${target}' 2>/dev/null; then echo "PROC:UP:systemd";`,
+    `t=${splitTarget};`,
+    `if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet -- "$t" 2>/dev/null; then echo "PROC:UP:systemd";`,
     `elif command -v pgrep >/dev/null 2>&1; then`,
-    `c=$(pgrep -x -- '${target}' 2>/dev/null | wc -l | tr -d ' ');`,
-    `if [ "\${c:-0}" -le 0 ]; then c=$(pgrep -f -- '${nonSelfPattern}' 2>/dev/null | wc -l | tr -d ' '); fi;`,
+    `c=$(pgrep -x -- "$t" 2>/dev/null | wc -l | tr -d ' ');`,
+    pgrepFallback,
     `if [ "\${c:-0}" -gt 0 ]; then echo "PROC:UP:$c"; else echo "PROC:DOWN:0"; fi;`,
     `else echo "PROC:ERR no pgrep"; fi`,
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 export function parseHealthCheckOutput(
