@@ -22,6 +22,14 @@
 </p>
 
 <p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/monitor-fleet-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/monitor-compare-light.png">
+    <img src="docs/screenshots/monitor-fleet-dark.png" alt="Netcatty Monitor Workbench" width="100%">
+  </picture>
+</p>
+
+<p align="center">
   Zero Remote Agents · 4 Fleet Views (Cards · Table · Wallboard · Compare) · Linux CPU Breakdown &amp; PSI · Storage Inodes &amp; IOPS · Network Drops &amp; TCP Retransmits · GPU &amp; Thermals · Processes · systemd / Docker / Podman Controls &amp; Log Tails · Listening Ports &amp; Security Audit · Hysteresis Alerts &amp; Live Vault Sidebar Badge · RDP / VNC Reachability Probes
 </p>
 
