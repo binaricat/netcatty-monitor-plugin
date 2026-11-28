@@ -1,0 +1,14 @@
+Netcatty Monitor 0.1.0
+Copyright 2026 Netcatty Monitor contributors. GPL-3.0-or-later.
+
+Netcatty SDK, contract, CLI tarballs, and host stylesheet policy in vendor/ are
+vendored from binaricat/netcatty (GPL-3.0-or-later). Package lock pins dependency
+integrity and vendor/SHA256SUMS pins vendored tarball digests.
+
+React, React DOM, Scheduler, and @remote-dom/core are bundled under their
+respective MIT licenses.
+
+Brand icons (assets/plugin-icon-{light,dark}.{svg,png}) are original flat
+dual-theme Netcatty Cat-Mascot telemetry artwork authored for Netcatty Monitor.
+Monochrome UI KPI icons (assets/ui/*.svg) follow Lucide-style geometric line
+paths (ISC-compatible).
