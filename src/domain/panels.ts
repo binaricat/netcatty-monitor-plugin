@@ -1,4 +1,5 @@
-import type { MonitorInterval, MonitorPanel, MonitorRangeMinutes, MonitorViewMode, OverviewWidgetKey } from './types';
+import { DEFAULT_ALERT_THRESHOLDS, normalizeAlertThresholds } from './alerts';
+import type { AlertThresholds, MonitorInterval, MonitorPanel, MonitorRangeMinutes, MonitorViewMode, OverviewWidgetKey } from './types';
 
 export const MONITOR_INTERVALS: readonly MonitorInterval[] = [1, 2, 3, 5, 10, 30, 60];
 export const MONITOR_RANGES: readonly MonitorRangeMinutes[] = [1, 5, 15, 30, 60];
@@ -32,6 +33,19 @@ function normalizeRange(value: unknown): MonitorRangeMinutes {
   return 30;
 }
 
+function normalizeThresholdOverrides(raw: unknown): Partial<AlertThresholds> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const input = raw as Record<string, unknown>;
+  const keys = Object.keys(input).filter((k) => k in DEFAULT_ALERT_THRESHOLDS);
+  if (keys.length === 0) return undefined;
+  const merged = normalizeAlertThresholds(input);
+  const overrides: Partial<AlertThresholds> = {};
+  for (const key of keys as Array<keyof AlertThresholds>) {
+    (overrides as Record<string, unknown>)[key] = merged[key];
+  }
+  return overrides;
+}
+
 export function normalizeMonitorPanels(value: unknown): MonitorPanel[] {
   if (!Array.isArray(value)) return [];
   const ids = new Set<string>();
@@ -52,6 +66,7 @@ export function normalizeMonitorPanels(value: unknown): MonitorPanel[] {
     const compareHostIds = Array.isArray(p.compareHostIds)
       ? [...new Set(p.compareHostIds.filter((id): id is string => typeof id === 'string' && hostIds.includes(id)))].slice(0, 6)
       : undefined;
+    const thresholdOverrides = normalizeThresholdOverrides(p.thresholdOverrides);
     return [
       {
         id: p.id,
@@ -65,6 +80,7 @@ export function normalizeMonitorPanels(value: unknown): MonitorPanel[] {
         range: normalizeRange(p.range),
         sort: sortVal,
         ...(compareHostIds && compareHostIds.length > 0 ? { compareHostIds } : {}),
+        ...(thresholdOverrides ? { thresholdOverrides } : {}),
       },
     ];
   });

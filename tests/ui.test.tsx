@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { DEFAULT_ALERT_THRESHOLDS } from '../src/domain/alerts.js';
 import { createTranslator } from '../src/domain/i18n.js';
 import type { HostRuntimeState, MonitorHostRef, MonitorPanel } from '../src/domain/types.js';
+import { MonitorEngine } from '../src/services/monitorEngine.js';
+import type { MonitorHostBridge } from '../src/services/hostBridge.js';
 
 // Provide minimal DOM globals required by @remote-dom/core when importing host-react in Node SSR tests.
 const g = globalThis as Record<string, unknown>;
@@ -15,6 +17,7 @@ for (const name of ['HTMLElement', 'Element', 'Node', 'MutationObserver', 'Custo
 }
 const { FleetOverview } = await import('../src/ui/FleetOverview.js');
 const { OverviewTab } = await import('../src/ui/tabs/OverviewTab.js');
+const HealthChecksTab = (await import('../src/ui/tabs/HealthChecksTab.js')).default;
 
 const sampleHost: MonitorHostRef = {
   hostId: 'hb_prod_1',
@@ -32,6 +35,10 @@ const sampleState: HostRuntimeState = {
   hostId: 'hb_prod_1',
   status: 'live',
   updatedAt: Date.now(),
+  liveSamples: 19,
+  totalSamples: 20,
+  sessionRxBytes: 5_000_000,
+  sessionTxBytes: 2_500_000,
   points: [
     { at: Date.now() - 10_000, cpu: 32, memory: 58, disk: 48, rx: 120_000, tx: 60_000, diskRead: 40_000, diskWrite: 20_000, latencyMs: 22 },
     { at: Date.now(), cpu: 41, memory: 61, disk: 48, rx: 140_000, tx: 75_000, diskRead: 50_000, diskWrite: 25_000, latencyMs: 19 },
@@ -56,7 +63,6 @@ const sampleState: HostRuntimeState = {
     memCached: 3824,
     swapTotal: 2048,
     swapUsed: 128,
-    topProcesses: [],
     diskPercent: 48,
     diskUsed: 96,
     diskTotal: 200,
@@ -91,7 +97,25 @@ const samplePanel: MonitorPanel = {
   sort: 'manual',
 };
 
-test('FleetOverview renders zero inline <svg>/<canvas> and uses host-rendered PluginMetricChart', () => {
+const stubBridge: MonitorHostBridge = {
+  supportsHostExec: true,
+  supportsHostProbe: true,
+  async selectHosts() { return []; },
+  async resolveHostBindings() { return []; },
+  async revokeHostBinding() { return true; },
+  async execHostCommand() { return { stdout: '', stderr: '', exitCode: 0, latencyMs: 10, responseLatencyMs: 10 }; },
+  async probeHost() { return { reachable: true, protocol: 'rdp', port: 3389, rttMs: 10, bannerVerified: true, checkedAt: Date.now() }; },
+  async openHostSession() { return true; },
+  async setViewBadge() {},
+  async confirmAction() { return true; },
+  async copyText() { return true; },
+  async saveJsonSnapshot() { return true; },
+  async saveMarkdownReport() { return true; },
+  async loadStorage() { return undefined; },
+  async saveStorage() {},
+};
+
+test('FleetOverview renders zero inline <svg>/<canvas>, theme-aware empty icon, and Remove Host on Cards', () => {
   const html = renderToStaticMarkup(
     <FleetOverview
       panel={samplePanel}
@@ -101,6 +125,7 @@ test('FleetOverview renders zero inline <svg>/<canvas> and uses host-rendered Pl
       hiddenColumns={[]}
       thresholds={DEFAULT_ALERT_THRESHOLDS}
       running
+      theme="light"
       locale="en"
       t={createTranslator('en')}
       onUpdatePanel={() => {}}
@@ -119,14 +144,43 @@ test('FleetOverview renders zero inline <svg>/<canvas> and uses host-rendered Pl
   );
   assert.doesNotMatch(html, /<svg\b|<canvas\b/i, 'Plugin markup must never emit inline <svg> or <canvas>');
   assert.match(html, /data-plugin-widget="metric-chart"/);
+  assert.match(html, /title="Remove Host"/);
   for (const icon of ['hosts', 'online', 'warnings', 'critical', 'cpu', 'memory']) {
     assert.match(html, new RegExp(`asset:assets/ui/${icon}\\.svg`), `Expected KPI icon ${icon}.svg`);
   }
   assert.match(html, /prod-eu-01/);
   assert.match(html, /41%/);
+
+  const emptyLight = renderToStaticMarkup(
+    <FleetOverview
+      panel={{ ...samplePanel, hostIds: [] }}
+      hosts={[]}
+      runtimeHosts={{}}
+      pinnedHostIds={new Set()}
+      hiddenColumns={[]}
+      thresholds={DEFAULT_ALERT_THRESHOLDS}
+      running
+      theme="light"
+      locale="en"
+      t={createTranslator('en')}
+      onUpdatePanel={() => {}}
+      onToggleRunning={() => {}}
+      onRefreshNow={() => {}}
+      onAddHosts={() => {}}
+      onRemoveHost={() => {}}
+      onTogglePin={() => {}}
+      onReorderHost={() => {}}
+      onToggleColumn={() => {}}
+      onInspectHost={() => {}}
+      onRetryHost={() => {}}
+      onOpenSession={() => {}}
+      onExportSnapshot={() => {}}
+    />,
+  );
+  assert.match(emptyLight, /asset:assets\/plugin-icon-light\.png/);
 });
 
-test('OverviewTab renders 4 metric-chart widgets, per-core bars, disk grouping, GPU, and bilingual zh-CN labels', () => {
+test('OverviewTab renders 4 metric-chart widgets, SLA badge, per-core bars, disk grouping, GPU, and bilingual zh-CN labels', () => {
   const html = renderToStaticMarkup(
     <OverviewTab
       host={sampleHost}
@@ -141,12 +195,13 @@ test('OverviewTab renders 4 metric-chart widgets, per-core bars, disk grouping, 
   assert.doesNotMatch(html, /<svg\b|<canvas\b/i);
   const chartCount = (html.match(/data-plugin-widget="metric-chart"/g) ?? []).length;
   assert.equal(chartCount, 4);
+  assert.match(html, /SLA 95\.0%/);
   assert.match(html, /NVIDIA L4/);
   assert.match(html, /x86_pkg_temp/);
   assert.match(html, /系统挂载点/);
 });
 
-test('FleetOverview table mode uses PluginDataGrid and AlertsTab renders active alerts + thresholds', async () => {
+test('FleetOverview table mode uses PluginDataGrid and AlertsTab renders swap thresholds, mute controls & panel override', async () => {
   const AlertsTab = (await import('../src/ui/tabs/AlertsTab.js')).default;
   const tableHtml = renderToStaticMarkup(
     <FleetOverview
@@ -194,16 +249,23 @@ test('FleetOverview table mode uses PluginDataGrid and AlertsTab renders active 
         },
       ]}
       thresholds={DEFAULT_ALERT_THRESHOLDS}
+      panelName="Production"
       locale="en"
       t={createTranslator('en')}
       onSaveThresholds={() => {}}
+      onSavePanelOverrides={() => {}}
       onAckAlert={() => {}}
       onAckAll={() => {}}
       onClearResolved={() => {}}
+      onMuteAlert={() => {}}
+      onRemoveMute={() => {}}
     />,
   );
   assert.doesNotMatch(alertsHtml, /<svg\b|<canvas\b/i);
   assert.match(alertsHtml, /prod-eu-01: CPU 98%/);
+  assert.match(alertsHtml, /Swap \(%\)/);
+  assert.match(alertsHtml, /Mute 15m/);
+  assert.match(alertsHtml, /Use custom thresholds for this panel/);
   assert.match(alertsHtml, /Save Thresholds/);
 });
 
@@ -283,7 +345,7 @@ test('RDP/VNC probe host renders latency metric-chart and Remote Desktop action 
   assert.match(detailHtml, /24 ms \/ 25 ms \/ 26 ms/);
 });
 
-test('FleetOverview wallboard and compare modes render commercial widgets with zero inline svg', () => {
+test('FleetOverview wallboard and compare modes render 5 compare charts (incl. Disk I/O + Latency) with zero inline svg', () => {
   const secondHost: MonitorHostRef = {
     ...sampleHost,
     hostId: 'hb_prod_2',
@@ -323,8 +385,8 @@ test('FleetOverview wallboard and compare modes render commercial widgets with z
   );
   assert.doesNotMatch(wallboardHtml, /<svg\b|<canvas\b/i);
   assert.match(wallboardHtml, /nm-wallboard-grid/);
-  assert.match(wallboardHtml, /prod-eu-01/);
-  assert.match(wallboardHtml, /prod-us-02/);
+  assert.match(wallboardHtml, /SLA 95%/);
+  assert.match(wallboardHtml, /title="Remove Host"/);
 
   const compareHtml = renderToStaticMarkup(
     <FleetOverview
@@ -357,9 +419,36 @@ test('FleetOverview wallboard and compare modes render commercial widgets with z
     />,
   );
   assert.doesNotMatch(compareHtml, /<svg\b|<canvas\b/i);
-  assert.equal((compareHtml.match(/data-plugin-widget="metric-chart"/g) ?? []).length, 4);
+  assert.equal((compareHtml.match(/data-plugin-widget="metric-chart"/g) ?? []).length, 5);
+  assert.match(compareHtml, /Disk I\/O \(R \+ W\)/);
   assert.match(compareHtml, /data-plugin-widget="data-grid"/);
   assert.match(compareHtml, /Compare CPU/);
+});
+
+test('HealthChecksTab renders custom checks, Session Uptime SLA, and zero inline svg', () => {
+  const engine = new MonitorEngine(stubBridge);
+  try {
+    const html = renderToStaticMarkup(
+      <HealthChecksTab
+        host={sampleHost}
+        state={sampleState}
+        checks={[
+          { id: 'hc1', hostId: 'hb_prod_1', name: 'API Health', kind: 'http', target: 'http://127.0.0.1:8080/health', enabled: true },
+        ]}
+        engine={engine}
+        now={Date.now()}
+        locale="en"
+        t={createTranslator('en')}
+        onSaveHostChecks={() => {}}
+      />,
+    );
+    assert.doesNotMatch(html, /<svg\b|<canvas\b/i);
+    assert.match(html, /API Health/);
+    assert.match(html, /95\.00%/);
+    assert.match(html, /Run All Checks/);
+  } finally {
+    engine.dispose();
+  }
 });
 
 test('OverviewTab renders PSI, Inodes, Open FDs, and honors visibleWidgets filtering', () => {
@@ -410,7 +499,6 @@ test('OverviewTab renders PSI, Inodes, Open FDs, and honors visibleWidgets filte
   assert.match(fullHtml, /Open FDs/);
   assert.match(fullHtml, /NVIDIA L4/);
 
-  // Hide gpu + disks widgets via visibleWidgets
   const filteredHtml = renderToStaticMarkup(
     <OverviewTab
       host={sampleHost}

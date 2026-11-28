@@ -1,8 +1,19 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JsonValue, PluginContext } from '@netcatty/plugin-sdk';
 import { PluginSplitPane, usePluginShortcuts } from '@netcatty/plugin-sdk/host-react';
-import { computeAlertBadge, DEFAULT_ALERT_THRESHOLDS, normalizeAlertThresholds } from '../domain/alerts';
+import {
+  computeAlertBadge,
+  createMuteRule,
+  DEFAULT_ALERT_THRESHOLDS,
+  isAlertMuted,
+  normalizeAlertEvents,
+  normalizeAlertMutes,
+  normalizeAlertThresholds,
+  pruneExpiredMutes,
+  resolveEffectiveThresholds,
+} from '../domain/alerts';
 import { formatLatency, formatLoadAverage, formatMarkdownDiagnostics, formatMemoryPercent } from '../domain/formatting';
+import { normalizeHealthChecks } from '../domain/healthChecks';
 import { createTranslator, resolveMonitorLocale } from '../domain/i18n';
 import {
   ALL_OVERVIEW_WIDGETS,
@@ -11,7 +22,15 @@ import {
   normalizeVisibleWidgets,
   reorderMonitorHosts,
 } from '../domain/panels';
-import type { AlertThresholds, MonitorHostRef, MonitorPanel, OverviewWidgetKey } from '../domain/types';
+import type {
+  AlertMetric,
+  AlertMuteRule,
+  AlertThresholds,
+  HostHealthCheck,
+  MonitorHostRef,
+  MonitorPanel,
+  OverviewWidgetKey,
+} from '../domain/types';
 import { createMonitorHostBridge, type MonitorHostBridge } from '../services/hostBridge';
 import { MonitorEngine, type MonitorEngineSnapshot } from '../services/monitorEngine';
 import { FleetOverview } from './FleetOverview';
@@ -20,11 +39,15 @@ const HostWorkbench = lazy(() => import('./HostWorkbench'));
 const AlertsTab = lazy(() => import('./tabs/AlertsTab'));
 
 const STORAGE_PANELS = 'monitor:panels';
+const STORAGE_ACTIVE_PANEL = 'monitor:activePanelId';
 const STORAGE_HOSTS = 'monitor:hosts';
 const STORAGE_PINNED = 'monitor:pinned';
 const STORAGE_HIDDEN_COLS = 'monitor:hiddenCols';
 const STORAGE_THRESHOLDS = 'monitor:thresholds';
 const STORAGE_VISIBLE_WIDGETS = 'monitor:visibleWidgets';
+const STORAGE_ALERTS = 'monitor:alerts';
+const STORAGE_MUTES = 'monitor:mutes';
+const STORAGE_HEALTH_CHECKS = 'monitor:healthChecks';
 
 function createDefaultPanel(locale: 'en' | 'zh-CN'): MonitorPanel {
   return {
@@ -63,13 +86,38 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
   const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
   const [visibleWidgets, setVisibleWidgets] = useState<OverviewWidgetKey[]>([...ALL_OVERVIEW_WIDGETS]);
   const [thresholds, setThresholds] = useState<AlertThresholds>(DEFAULT_ALERT_THRESHOLDS);
+  const [mutes, setMutes] = useState<AlertMuteRule[]>([]);
+  const [healthChecks, setHealthChecks] = useState<HostHealthCheck[]>([]);
   const [running, setRunning] = useState<boolean>(true);
   const [focusedHostId, setFocusedHostId] = useState<string | null>(null);
   const [showGlobalAlerts, setShowGlobalAlerts] = useState(false);
   const [hydrated, setHydrated] = useState(false);
+  const [now, setNow] = useState<number>(() => Date.now());
+  const [statusToast, setStatusToast] = useState<{ text: string; tone: 'ok' | 'warn' } | null>(null);
 
   const [panelModal, setPanelModal] = useState<{ mode: 'create' | 'edit'; id?: string; name: string; description: string } | null>(null);
+  const [pendingDeletePanelId, setPendingDeletePanelId] = useState<string | null>(null);
   const [engineSnap, setEngineSnap] = useState<MonitorEngineSnapshot>(() => engine.getSnapshot());
+
+  const flashToast = useCallback((text: string, tone: 'ok' | 'warn' = 'ok') => {
+    setStatusToast({ text, tone });
+    setTimeout(() => {
+      setStatusToast((curr) => (curr?.text === text ? null : curr));
+    }, 2_600);
+  }, []);
+
+  // 2-second UI clock ticker for live Stale detection, relative timestamps, and mute expiration
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const ts = Date.now();
+      setNow(ts);
+      setMutes((prev) => {
+        const next = pruneExpiredMutes(prev, ts);
+        return next.length === prev.length ? prev : next;
+      });
+    }, 2_000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Subscribe to host environment changes (locale & theme)
   useEffect(() => {
@@ -80,15 +128,15 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
     return () => sub?.dispose();
   }, [context.environment]);
 
-  // Sync active unacknowledged alerts to the Netcatty Vault sidebar badge (deduplicated)
+  // Sync active unacknowledged, unmuted alerts to the Netcatty Vault sidebar badge (deduplicated)
   const lastBadgeKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    const badge = computeAlertBadge(engineSnap.alerts, locale);
+    const badge = computeAlertBadge(engineSnap.alerts, locale, mutes, now);
     const key = badge ? `${badge.count}|${badge.tone}|${badge.tooltip}` : 'none';
     if (lastBadgeKeyRef.current === key) return;
     lastBadgeKeyRef.current = key;
     void bridge.setViewBadge(badge);
-  }, [bridge, engineSnap.alerts, locale]);
+  }, [bridge, engineSnap.alerts, locale, mutes, now]);
 
   useEffect(() => {
     return () => {
@@ -108,24 +156,51 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
     };
   }, [engine]);
 
+  // Persist alerts feed (debounced by change comparison after hydration)
+  const lastAlertsJsonRef = useRef<string>('');
+  useEffect(() => {
+    if (!hydrated) return;
+    const serialized = JSON.stringify(engineSnap.alerts);
+    if (serialized === lastAlertsJsonRef.current) return;
+    lastAlertsJsonRef.current = serialized;
+    void bridge.saveStorage(STORAGE_ALERTS, engineSnap.alerts as unknown as JsonValue);
+  }, [hydrated, engineSnap.alerts, bridge]);
+
   // Hydrate persisted state and refresh durable Vault host bindings
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const [rawPanels, rawHosts, rawPinned, rawHidden, rawThresholds, rawWidgets] = await Promise.all([
+      const [
+        rawPanels,
+        rawActivePanelId,
+        rawHosts,
+        rawPinned,
+        rawHidden,
+        rawThresholds,
+        rawWidgets,
+        rawAlerts,
+        rawMutes,
+        rawChecks,
+      ] = await Promise.all([
         bridge.loadStorage<JsonValue>(STORAGE_PANELS),
+        bridge.loadStorage<JsonValue>(STORAGE_ACTIVE_PANEL),
         bridge.loadStorage<JsonValue>(STORAGE_HOSTS),
         bridge.loadStorage<JsonValue>(STORAGE_PINNED),
         bridge.loadStorage<JsonValue>(STORAGE_HIDDEN_COLS),
         bridge.loadStorage<JsonValue>(STORAGE_THRESHOLDS),
         bridge.loadStorage<JsonValue>(STORAGE_VISIBLE_WIDGETS),
+        bridge.loadStorage<JsonValue>(STORAGE_ALERTS),
+        bridge.loadStorage<JsonValue>(STORAGE_MUTES),
+        bridge.loadStorage<JsonValue>(STORAGE_HEALTH_CHECKS),
       ]);
       if (cancelled) return;
 
       const loadedPanels = normalizeMonitorPanels(rawPanels);
       const effectivePanels = loadedPanels.length > 0 ? loadedPanels : [createDefaultPanel(locale)];
       setPanels(effectivePanels);
-      setActivePanelId(effectivePanels[0].id);
+      const savedActiveId = typeof rawActivePanelId === 'string' ? rawActivePanelId : '';
+      const matchedActive = effectivePanels.find((p) => p.id === savedActiveId)?.id ?? effectivePanels[0].id;
+      setActivePanelId(matchedActive);
 
       const loadedCatalog: Record<string, MonitorHostRef> = {};
       if (rawHosts && typeof rawHosts === 'object' && !Array.isArray(rawHosts)) {
@@ -159,7 +234,14 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
       setVisibleWidgets(normalizeVisibleWidgets(rawWidgets));
       const normThresholds = normalizeAlertThresholds(rawThresholds);
       setThresholds(normThresholds);
-      engine.setThresholds(normThresholds);
+      const loadedAlerts = normalizeAlertEvents(rawAlerts);
+      lastAlertsJsonRef.current = JSON.stringify(loadedAlerts);
+      engine.hydrateAlerts(loadedAlerts);
+      setMutes(normalizeAlertMutes(rawMutes, Date.now()));
+      setHealthChecks(normalizeHealthChecks(rawChecks));
+
+      const activeInitPanel = effectivePanels.find((p) => p.id === matchedActive) ?? effectivePanels[0];
+      engine.setThresholds(resolveEffectiveThresholds(normThresholds, activeInitPanel.thresholdOverrides));
       setHydrated(true);
 
       // Refresh host labels/tags/groups for all persisted durable bindings without showing a modal
@@ -190,6 +272,27 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
   const activePanel = useMemo(
     () => panels.find((p) => p.id === activePanelId) ?? panels[0],
     [panels, activePanelId],
+  );
+
+  const effectiveThresholds = useMemo(
+    () => resolveEffectiveThresholds(thresholds, activePanel?.thresholdOverrides),
+    [thresholds, activePanel?.thresholdOverrides],
+  );
+
+  // Sync effective thresholds (global + active panel override) into MonitorEngine
+  useEffect(() => {
+    if (!hydrated) return;
+    engine.setThresholds(effectiveThresholds);
+  }, [hydrated, engine, effectiveThresholds]);
+
+  const selectPanel = useCallback(
+    (panelId: string) => {
+      setActivePanelId(panelId);
+      setFocusedHostId(null);
+      setShowGlobalAlerts(false);
+      void bridge.saveStorage(STORAGE_ACTIVE_PANEL, panelId);
+    },
+    [bridge],
   );
 
   const activePanelHosts = useMemo<MonitorHostRef[]>(() => {
@@ -226,6 +329,63 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
     [bridge],
   );
 
+  const persistPinned = useCallback(
+    (next: string[]) => {
+      setPinnedHostIds(next);
+      void bridge.saveStorage(STORAGE_PINNED, next as unknown as JsonValue);
+    },
+    [bridge],
+  );
+
+  const persistMutes = useCallback(
+    (next: AlertMuteRule[]) => {
+      setMutes(next);
+      void bridge.saveStorage(STORAGE_MUTES, next as unknown as JsonValue);
+    },
+    [bridge],
+  );
+
+  const persistHealthChecks = useCallback(
+    (next: HostHealthCheck[]) => {
+      setHealthChecks(next);
+      void bridge.saveStorage(STORAGE_HEALTH_CHECKS, next as unknown as JsonValue);
+    },
+    [bridge],
+  );
+
+  const cleanupOrphanedHosts = useCallback(
+    (removedIds: readonly string[], remainingPanels: readonly MonitorPanel[]) => {
+      const stillReferenced = new Set(remainingPanels.flatMap((p) => p.hostIds));
+      const orphaned = removedIds.filter((id) => !stillReferenced.has(id));
+      if (orphaned.length === 0) return;
+      const orphanSet = new Set(orphaned);
+
+      const nextCatalog = { ...hostCatalog };
+      let catalogChanged = false;
+      for (const id of orphaned) {
+        if (id in nextCatalog) {
+          delete nextCatalog[id];
+          catalogChanged = true;
+        }
+        engine.removeHostAlerts(id);
+        if (id.startsWith('hb_')) {
+          void bridge.revokeHostBinding(id);
+        }
+      }
+      if (catalogChanged) persistCatalog(nextCatalog);
+
+      const nextPinned = pinnedHostIds.filter((id) => !orphanSet.has(id));
+      if (nextPinned.length !== pinnedHostIds.length) persistPinned(nextPinned);
+
+      const nextChecks = healthChecks.filter((c) => !orphanSet.has(c.hostId));
+      if (nextChecks.length !== healthChecks.length) persistHealthChecks(nextChecks);
+
+      const nextMutes = mutes.filter((m) => !m.hostId || !orphanSet.has(m.hostId));
+      if (nextMutes.length !== mutes.length) persistMutes(nextMutes);
+    },
+    [bridge, engine, healthChecks, hostCatalog, mutes, persistCatalog, persistHealthChecks, persistMutes, persistPinned, pinnedHostIds],
+  );
+
   const handleUpdatePanel = useCallback(
     (patch: Partial<MonitorPanel>) => {
       if (!activePanel) return;
@@ -254,16 +414,19 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
     (hostId: string) => {
       if (!activePanel) return;
       const nextPanels = panels.map((p) =>
-        p.id === activePanel.id ? { ...p, hostIds: p.hostIds.filter((id) => id !== hostId) } : p,
+        p.id === activePanel.id
+          ? {
+              ...p,
+              hostIds: p.hostIds.filter((id) => id !== hostId),
+              ...(p.compareHostIds ? { compareHostIds: p.compareHostIds.filter((id) => id !== hostId) } : {}),
+            }
+          : p,
       );
       persistPanels(nextPanels);
       if (focusedHostId === hostId) setFocusedHostId(null);
-      const stillReferenced = nextPanels.some((p) => p.hostIds.includes(hostId));
-      if (!stillReferenced && hostId.startsWith('hb_')) {
-        void bridge.revokeHostBinding(hostId);
-      }
+      cleanupOrphanedHosts([hostId], nextPanels);
     },
-    [activePanel, bridge, focusedHostId, panels, persistPanels],
+    [activePanel, cleanupOrphanedHosts, focusedHostId, panels, persistPanels],
   );
 
   const handleTogglePin = useCallback(
@@ -271,10 +434,9 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
       const next = pinnedHostIds.includes(hostId)
         ? pinnedHostIds.filter((id) => id !== hostId)
         : [...pinnedHostIds, hostId];
-      setPinnedHostIds(next);
-      void bridge.saveStorage(STORAGE_PINNED, next as unknown as JsonValue);
+      persistPinned(next);
     },
-    [bridge, pinnedHostIds],
+    [persistPinned, pinnedHostIds],
   );
 
   const handleReorderHost = useCallback(
@@ -319,10 +481,49 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
     (next: AlertThresholds) => {
       const normalized = normalizeAlertThresholds(next);
       setThresholds(normalized);
-      engine.setThresholds(normalized);
       void bridge.saveStorage(STORAGE_THRESHOLDS, normalized as unknown as JsonValue);
     },
-    [bridge, engine],
+    [bridge],
+  );
+
+  const handleSavePanelOverrides = useCallback(
+    (next: AlertThresholds | null) => {
+      if (!activePanel) return;
+      const normalized = next ? normalizeAlertThresholds(next) : undefined;
+      const updated = panels.map((p) => {
+        if (p.id !== activePanel.id) return p;
+        const copy: MonitorPanel = { ...p };
+        if (normalized) copy.thresholdOverrides = normalized;
+        else delete copy.thresholdOverrides;
+        return copy;
+      });
+      persistPanels(updated);
+    },
+    [activePanel, panels, persistPanels],
+  );
+
+  const handleMuteAlert = useCallback(
+    (options: { hostId?: string | null; metric?: AlertMetric | null; durationMinutes: 15 | 60 | 1440; label?: string }) => {
+      const rule = createMuteRule(options, Date.now());
+      const pruned = pruneExpiredMutes(mutes, Date.now());
+      persistMutes([rule, ...pruned]);
+    },
+    [mutes, persistMutes],
+  );
+
+  const handleRemoveMute = useCallback(
+    (muteId: string) => {
+      persistMutes(mutes.filter((m) => m.id !== muteId));
+    },
+    [mutes, persistMutes],
+  );
+
+  const handleSaveHostChecks = useCallback(
+    (hostId: string, nextForHost: HostHealthCheck[]) => {
+      const others = healthChecks.filter((c) => c.hostId !== hostId);
+      persistHealthChecks([...others, ...nextForHost]);
+    },
+    [healthChecks, persistHealthChecks],
   );
 
   const handleSavePanelModal = useCallback(() => {
@@ -340,9 +541,7 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
       };
       const next = normalizeMonitorPanels([...panels, created]);
       persistPanels(next);
-      setActivePanelId(created.id);
-      setFocusedHostId(null);
-      setShowGlobalAlerts(false);
+      selectPanel(created.id);
     } else if (panelModal.id) {
       const next = normalizeMonitorPanels(
         panels.map((p) =>
@@ -358,19 +557,42 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
       persistPanels(next);
     }
     setPanelModal(null);
-  }, [panelModal, panels, persistPanels]);
+  }, [panelModal, panels, persistPanels, selectPanel]);
 
-  const handleDeletePanel = useCallback(
+  const executeDeletePanel = useCallback(
     (panelId: string) => {
       if (panels.length <= 1) return;
+      const target = panels.find((p) => p.id === panelId);
       const next = panels.filter((p) => p.id !== panelId);
       persistPanels(next);
       if (activePanelId === panelId) {
-        setActivePanelId(next[0].id);
-        setFocusedHostId(null);
+        selectPanel(next[0].id);
+      }
+      if (target) {
+        cleanupOrphanedHosts(target.hostIds, next);
+      }
+      setPendingDeletePanelId(null);
+    },
+    [activePanelId, cleanupOrphanedHosts, panels, persistPanels, selectPanel],
+  );
+
+  const handleDeletePanel = useCallback(
+    async (panelId: string) => {
+      if (panels.length <= 1) return;
+      const target = panels.find((p) => p.id === panelId);
+      const confirmed = await bridge.confirmAction({
+        title: t('confirmDeletePanelTitle'),
+        message: `${t('confirmDeletePanelBody')} (${target?.name ?? panelId})`,
+        confirmLabel: t('deletePanel'),
+        destructive: true,
+      });
+      if (confirmed === true) {
+        executeDeletePanel(panelId);
+      } else if (confirmed === null) {
+        setPendingDeletePanelId(panelId);
       }
     },
-    [activePanelId, panels, persistPanels],
+    [bridge, executeDeletePanel, panels, t],
   );
 
   const handleDuplicatePanel = useCallback(
@@ -382,13 +604,13 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
       };
       const next = normalizeMonitorPanels([...panels, dup]);
       persistPanels(next);
-      setActivePanelId(dup.id);
+      selectPanel(dup.id);
     },
-    [panels, persistPanels],
+    [panels, persistPanels, selectPanel],
   );
 
   const handleExportSnapshot = useCallback(
-    (format: 'json' | 'md', hostId?: string) => {
+    async (format: 'json' | 'md', hostId?: string) => {
       const nowIso = new Date().toISOString();
       const baseName = hostId
         ? `monitor-${(hostCatalog[hostId]?.label || 'host').replace(/[^a-zA-Z0-9_-]/g, '_')}`
@@ -420,7 +642,8 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
             .filter((a) => !a.resolvedAt && (!hostId || a.hostId === hostId))
             .map((a) => ({ severity: a.severity, message: a.message })),
         });
-        void bridge.saveMarkdownReport(`${baseName}.md`, md);
+        const ok = await bridge.saveMarkdownReport(`${baseName}.md`, md);
+        flashToast(ok ? t('exportedOk') : t('exportFailed'), ok ? 'ok' : 'warn');
         return;
       }
 
@@ -436,23 +659,27 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
             hosts: activePanelHosts.map((h) => ({ host: h, runtime: engineSnap.hosts[h.hostId] })),
             alerts: engineSnap.alerts,
           };
-      void bridge.saveJsonSnapshot(`${baseName}.json`, payload);
+      const ok = await bridge.saveJsonSnapshot(`${baseName}.json`, payload);
+      flashToast(ok ? t('exportedOk') : t('exportFailed'), ok ? 'ok' : 'warn');
     },
-    [activePanel, activePanelHosts, bridge, engineSnap, hostCatalog],
+    [activePanel, activePanelHosts, bridge, engineSnap, flashToast, hostCatalog, t],
   );
 
   usePluginShortcuts((shortcut) => {
     if (shortcut === 'escape') {
       if (panelModal) setPanelModal(null);
+      else if (pendingDeletePanelId) setPendingDeletePanelId(null);
       else if (focusedHostId) setFocusedHostId(null);
       else if (showGlobalAlerts) setShowGlobalAlerts(false);
     }
   });
 
-  const activeAlertsCount = useMemo(
-    () => engineSnap.alerts.filter((a) => !a.resolvedAt && !a.acknowledged).length,
-    [engineSnap.alerts],
+  const activeUnackedAlerts = useMemo(
+    () => engineSnap.alerts.filter((a) => !a.resolvedAt && !a.acknowledged && !isAlertMuted(a, mutes, now)),
+    [engineSnap.alerts, mutes, now],
   );
+  const activeAlertsCount = activeUnackedAlerts.length;
+  const activeHasCritical = activeUnackedAlerts.some((a) => a.severity === 'critical');
 
   const pinnedSet = useMemo(() => new Set(pinnedHostIds), [pinnedHostIds]);
   const focusedHost = focusedHostId ? activePanelHosts.find((h) => h.hostId === focusedHostId) ?? hostCatalog[focusedHostId] ?? null : null;
@@ -491,11 +718,7 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
                   key={p.id}
                   type="button"
                   className={`nm-panel-item ${isSelected ? 'nm-panel-item-active' : ''}`}
-                  onClick={() => {
-                    setActivePanelId(p.id);
-                    setFocusedHostId(null);
-                    setShowGlobalAlerts(false);
-                  }}
+                  onClick={() => selectPanel(p.id)}
                 >
                   <span className="nm-panel-name">{p.name}</span>
                   <span className="nm-count-pill nm-mono">{p.hostIds.length}</span>
@@ -516,7 +739,9 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
             >
               <span className="nm-panel-name">{t('alertsTitle')}</span>
               {activeAlertsCount > 0 ? (
-                <span className="nm-badge nm-badge-crit">{activeAlertsCount}</span>
+                <span className={`nm-badge ${activeHasCritical ? 'nm-badge-crit' : 'nm-badge-warn'}`}>
+                  {activeAlertsCount}
+                </span>
               ) : (
                 <span className="nm-count-pill nm-mono">0</span>
               )}
@@ -553,7 +778,7 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
                   className="nm-btn nm-btn-sm nm-btn-danger"
                   style={{ flex: 1 }}
                   disabled={panels.length <= 1}
-                  onClick={() => handleDeletePanel(activePanel.id)}
+                  onClick={() => void handleDeletePanel(activePanel.id)}
                 >
                   {t('deletePanel')}
                 </button>
@@ -570,6 +795,12 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
             </div>
           )}
 
+          {statusToast && (
+            <div className={`nm-toast-bar ${statusToast.tone === 'ok' ? 'nm-toast-ok' : 'nm-toast-warn'}`}>
+              <span>{statusToast.text}</span>
+            </div>
+          )}
+
           {showGlobalAlerts ? (
             <>
               <header className="nm-topbar">
@@ -581,13 +812,20 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
               <Suspense fallback={<div className="nm-content">{t('loadingData')}</div>}>
                 <AlertsTab
                   alerts={engineSnap.alerts}
-                  thresholds={thresholds}
+                  mutes={mutes}
+                  thresholds={effectiveThresholds}
+                  panelName={activePanel?.name}
+                  hasPanelOverrides={Boolean(activePanel?.thresholdOverrides)}
+                  now={now}
                   locale={locale}
                   t={t}
                   onSaveThresholds={handleSaveThresholds}
+                  onSavePanelOverrides={handleSavePanelOverrides}
                   onAckAlert={(id) => engine.acknowledgeAlert(id)}
-                  onAckAll={() => engine.acknowledgeAllAlerts()}
-                  onClearResolved={() => engine.clearResolvedAlerts()}
+                  onAckAll={(hostId) => engine.acknowledgeAllAlerts(hostId)}
+                  onClearResolved={(hostId) => engine.clearResolvedAlerts(hostId)}
+                  onMuteAlert={handleMuteAlert}
+                  onRemoveMute={handleRemoveMute}
                 />
               </Suspense>
             </>
@@ -599,10 +837,15 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
                 interval={activePanel.interval}
                 range={activePanel.range}
                 alerts={engineSnap.alerts}
-                thresholds={thresholds}
+                mutes={mutes}
+                healthChecks={healthChecks}
+                thresholds={effectiveThresholds}
+                panelName={activePanel.name}
+                hasPanelOverrides={Boolean(activePanel.thresholdOverrides)}
                 visibleWidgets={visibleWidgets}
                 engine={engine}
                 bridge={bridge}
+                now={now}
                 locale={locale}
                 t={t}
                 onBack={() => setFocusedHostId(null)}
@@ -610,11 +853,15 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
                 onToggleWidget={handleToggleWidget}
                 onRetry={() => engine.retryHost(focusedHost.hostId)}
                 onOpenSession={(mode) => void bridge.openHostSession(focusedHost, mode)}
-                onExportSnapshot={(fmt) => handleExportSnapshot(fmt, focusedHost.hostId)}
+                onExportSnapshot={(fmt) => void handleExportSnapshot(fmt, focusedHost.hostId)}
                 onSaveThresholds={handleSaveThresholds}
+                onSavePanelOverrides={handleSavePanelOverrides}
+                onSaveHostChecks={handleSaveHostChecks}
                 onAckAlert={(id) => engine.acknowledgeAlert(id)}
-                onAckAll={() => engine.acknowledgeAllAlerts()}
-                onClearResolved={() => engine.clearResolvedAlerts()}
+                onAckAll={(hostId) => engine.acknowledgeAllAlerts(hostId)}
+                onClearResolved={(hostId) => engine.clearResolvedAlerts(hostId)}
+                onMuteAlert={handleMuteAlert}
+                onRemoveMute={handleRemoveMute}
               />
             </Suspense>
           ) : activePanel ? (
@@ -631,8 +878,10 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
                 runtimeHosts={engineSnap.hosts}
                 pinnedHostIds={pinnedSet}
                 hiddenColumns={hiddenColumns}
-                thresholds={thresholds}
+                thresholds={effectiveThresholds}
                 running={running}
+                now={now}
+                theme={theme}
                 locale={locale}
                 t={t}
                 onUpdatePanel={handleUpdatePanel}
@@ -646,7 +895,7 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
                 onInspectHost={(id) => setFocusedHostId(id)}
                 onRetryHost={(id) => engine.retryHost(id)}
                 onOpenSession={(host, mode) => void bridge.openHostSession(host, mode)}
-                onExportSnapshot={(fmt) => handleExportSnapshot(fmt)}
+                onExportSnapshot={(fmt) => void handleExportSnapshot(fmt)}
               />
             </>
           ) : null}
@@ -691,6 +940,28 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
                 onClick={handleSavePanelModal}
               >
                 {t('save')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fallback Panel Delete Confirm Modal (when host ui.confirm is unavailable) */}
+      {pendingDeletePanelId && (
+        <div className="nm-modal-backdrop">
+          <div className="nm-modal-card">
+            <h3 className="nm-panel-card-title">{t('confirmDeletePanelTitle')}</h3>
+            <p className="nm-panel-card-sub">{t('confirmDeletePanelBody')}</p>
+            <div className="nm-modal-actions">
+              <button type="button" className="nm-btn" onClick={() => setPendingDeletePanelId(null)}>
+                {t('cancel')}
+              </button>
+              <button
+                type="button"
+                className="nm-btn nm-btn-danger"
+                onClick={() => executeDeletePanel(pendingDeletePanelId)}
+              >
+                {t('deletePanel')}
               </button>
             </div>
           </div>

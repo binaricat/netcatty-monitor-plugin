@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.0
+
+### Wave 1 — Correctness, Security, Cross-OS & UX Fixes
+- **Shell Collectors & Cross-OS Accuracy**:
+  - Fixed POSIX shell syntax bugs in `buildProcessesCommand()` and `buildPortsCommand()` and added an automated `/bin/sh -n` syntax gate covering every POSIX command builder.
+  - Added Alpine/BusyBox `ps` and `df -i` fallbacks, Windows PowerShell branches for Processes, Services, Ports, and System Audit, and prevented Windows `$null` WMI CPU readings from being faked as `0%`.
+  - Switched Linux memory calculation to `/proc/meminfo` `MemAvailable` (with pre-3.14 fallback), preserved 1-decimal Linux CPU precision, and eliminated fake first-sample `0%` per-core bars (`cpuPerCore: []` until delta exists).
+  - Extended Linux Disk I/O to cover LVM (`dm-*`), RAID (`md*`), NVMe, and VirtIO devices without requiring `$d/device`, tolerated hot-plugged device count changes in `diskIoRates()`, handled spaces in mount points, captured `primaryNow` before secondary disk commands, and throttled Linux disk/inode execs to every 15s.
+  - Upgraded macOS telemetry (`top -l 2 -n 0 -s 0` CPU breakdown, `iostat -I -d -K` disk I/O, `kern.num_files`/`kern.maxfiles`, virtual interface filtering, APFS system volume deduplication, `lsof` TCP/UDP port inspection) and FreeBSD/OpenBSD/NetBSD telemetry (true `osFamily`, FreeBSD `swapinfo -k`, OpenBSD/NetBSD real free memory and integer `kern.boottime`).
+  - Checked `journalctl` exit status in System Audit so non-root permission errors report `--` instead of fake `0` failed logins; added multi-distro reboot detection (`needs-restarting -r`, `/var/run/reboot-required`, `/run/reboot-required`).
+  - Hardened service/container/network target allowlists to reject leading `-` option injection, added `--` separators, and used `SYSTEMCTL_PAGER= systemctl --no-ask-password` to prevent non-root polkit TTY hangs.
+- **Engine, Probing & Alert Persistence**:
+  - Surfaced non-zero `exitCode`/stderr errors cleanly in active-tab operational probes instead of silently swallowing failures.
+  - Omitted `port` by default on `vault.probeHost()` so the host uses its authoritative Vault port; fixed RDP/VNC table action bar detection before first probe completes.
+  - Normalized `netDrops` alerts to `drops/sec`, enforced `critical >= warning` in `normalizeAlertThresholds()`, respected hysteresis in `setThresholds()`, resolved alerts for removed hosts/panel switches, scoped single-host `Ack All` & `Clear Resolved`, wired `failedServices` and `containerDown` alerts, and added editable Swap warning/critical rules.
+  - Persisted alerts, acknowledgements, alert mutes, custom health checks, and `activePanelId` in `context.storage`; fixed alert badge counts and warning/critical tones across sidebar and host tabs.
+- **UI & Ops Safety**:
+  - Replaced unstable integer `selectedIdx` with stable keys (`selectedPid`, `selectedUnit`, `selectedContainerKey`, `selectedHostId`) across Processes, Services/Containers, and Fleet Table.
+  - Unified native `ui.confirm` gating for Process Signals, Service/Container actions, and Panel Deletion, with complete cleanup of orphaned catalog/pin/compare/alert/binding entries.
+  - Wired working `sort` + `onSortChange` on Compare, Services, Containers, Ports, and numeric sorting in Fleet Table; added dedicated Disk I/O and Latency charts in Compare View (5 charts total); added Remove Host controls to Card and Wallboard views; added a 2-second ticker for live Stale detection and relative timestamps; added toast/pill feedback on Copy and JSON/MD exports; guarded Process tab auto-refresh with an in-flight ref and Pause/Resume toggle; escaped `|` in Markdown tables.
+
+### Wave 2 — Agentless Competitive Upgrades
+- **Host `PluginCodeEditor` Log Viewer & System Logs**: Upgraded `ServicesTab` logs to read-only Monaco `PluginCodeEditor` with line numbers, word wrap, tail size selector (`50 / 120 / 500`), priority filter (`all / warn / err`), live keyword filter, refresh, `Copy Logs`, and dedicated System Logs (`journald`, `dmesg`, `syslog`, macOS `log show`).
+- **Container Live Resource Stats & Cross-OS Services**: Added `docker stats --no-stream` / `podman stats --no-stream` CPU %, Mem Usage/%, Net I/O, and Block I/O columns plus macOS `launchctl`, Alpine OpenRC `rc-status`, FreeBSD `service -e`, and Windows `Get-Service` discovery.
+- **Custom Endpoint Health Checks & Session SLA**: Added per-host configurable HTTP(S), TCP port, and Process/Service checks (strictly shell-validated and persisted in `context.storage`), plus live Session Uptime % and cumulative session RX/TX transfer stats.
+- **Expanded System & Security Audit**: Added on-demand upgradable package counts (`apt`, `dnf`, `apk`, `pacman`, `brew`), scheduled tasks (`systemctl list-timers` + `crontab -l`), optional non-sudo SMART storage health, and network interface IP summaries.
+- **Network Diagnostics Toolkit & Per-Panel Alert Overrides**: Added strictly validated on-demand `ping`, DNS lookup, and interface address inspection in `PortsTab` with 1-click Full Host Diagnostic Markdown export, plus optional per-panel alert threshold overrides and `15m / 1h / 24h` Alert Mute/Silence rules.
+
 ## 0.1.0
 
 - Initial standalone release of **Netcatty Monitor** (`com.binaricat.netcatty-monitor`) for Netcatty's Host-Rendered Plugin Platform (`main.browser`).

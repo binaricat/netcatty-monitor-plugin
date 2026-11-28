@@ -1,12 +1,15 @@
 import type { MonitorDiskRow } from './types';
 
 // Exact parity with Netcatty domain/monitorDisks.ts and electron/bridges/sshBridge/monitorDiskIo.cjs,
-// extended with IOPS, %util busy, and queue depth from /sys/block/*/stat (11-field Linux block stats).
+// extended with IOPS, %util busy, and queue depth from /sys/block/*/stat (11-field Linux block stats)
+// and support for LVM (dm-*), RAID (md*), NVMe, and VirtIO block devices without requiring $d/device.
 const SYSTEM_MOUNTS = ['/', '/boot', '/etc', '/usr', '/var', '/home', '/opt', '/srv', '/tmp'];
 const mountNames = new Intl.Collator('en', { numeric: true });
 
 // Format per device: name:readSectors:writeSectors[:readsCompleted:writesCompleted:ioTicksMs:inFlight]
-export const DISK_IO_ASSIGNMENT = String.raw`diskio=$(if [ -r /proc/uptime ]; then awk '{printf "%s;",$1}' /proc/uptime; for d in /sys/block/*; do [ -e "$d/device" ] && [ -r "$d/stat" ] || continue; awk -v path="$d" 'NF>=10 {n=split(path,a,"/");printf "%s:%s:%s:%s:%s:%s:%s,",a[n],$3,$7,$1,$5,$10,$9} NF>=7 && NF<10 {n=split(path,a,"/");printf "%s:%s:%s,",a[n],$3,$7}' "$d/stat"; done; fi)`;
+// Covers NVMe, VirtIO, SCSI, and standalone DM without requiring $d/device, while skipping
+// stacked devices with non-empty /sys/block/<dev>/slaves/ to prevent 2x double-counting on LVM/LUKS/MDRAID.
+export const DISK_IO_ASSIGNMENT = `diskio=$(if [ -r /proc/uptime ];then awk '{printf "%s;",$1}' /proc/uptime;for d in /sys/block/*;do b=\${d##*/};[ -r "$d/stat" ]||continue;[ -n "$(ls "$d/slaves" 2>/dev/null)" ]&&continue;awk -v b="$b" 'b~/^(loop|ram|zram|sr|fd)/{next}NF>=10{printf "%s:%s:%s:%s:%s:%s:%s,",b,$3,$7,$1,$5,$10,$9}NF>=7&&NF<10{printf "%s:%s:%s,",b,$3,$7}' "$d/stat";done;fi)`;
 
 export const PARTITION_IO_ASSIGNMENT = String.raw`partitionio=$(if [ -r /proc/uptime ]; then awk 'NR==1 {printf "%s;",$1;next} NF>=7 {n=split(FILENAME,a,"/");gsub(/:/,"-",a[n-1]);printf "%s:%s:%s,",a[n-1],$3,$7}' /proc/uptime /sys/dev/block/*/stat 2>/dev/null; fi); diskmounts=$(awk '{gsub(/:/,"-",$3);printf "%s:%s,",$5,$3}' /proc/self/mountinfo 2>/dev/null)`;
 
@@ -160,11 +163,12 @@ export function diskIoRates(
     diskUtilPercent: null,
     diskQueueDepth: null,
   };
-  if (!current || !previous || current.devices.size !== previous.devices.size) return unavailable;
+  if (!current || !previous || current.devices.size === 0 || previous.devices.size === 0) return unavailable;
   const seconds = current.timestamp - previous.timestamp;
   if (!(seconds > 0)) return unavailable;
   let read = 0;
   let write = 0;
+  let matchedCount = 0;
   let hasExtended = true;
   let readOps = 0;
   let writeOps = 0;
@@ -173,8 +177,9 @@ export function diskIoRates(
   for (const [name, counters] of current.devices) {
     const before = previous.devices.get(name);
     if (!before || counters.readSectors < before.readSectors || counters.writeSectors < before.writeSectors) {
-      return unavailable;
+      continue;
     }
+    matchedCount += 1;
     read += (counters.readSectors - before.readSectors) * 512;
     write += (counters.writeSectors - before.writeSectors) * 512;
     if (
@@ -197,6 +202,7 @@ export function diskIoRates(
       hasExtended = false;
     }
   }
+  if (matchedCount === 0) return unavailable;
   return {
     diskReadSpeed: read / seconds,
     diskWriteSpeed: write / seconds,

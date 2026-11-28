@@ -7,7 +7,6 @@ import type {
   MonitorOsFamily,
   MonitorPsiMetrics,
   MonitorStats,
-  MonitorTopProcess,
   PortRow,
   ProcessRow,
   SocketSummary,
@@ -47,6 +46,7 @@ export interface TelemetryDeltaState {
   };
   prevDiskIo?: DiskIoSnapshot | null;
   prevPartitionIo?: DiskIoSnapshot | null;
+  prevMacIo?: { timestamp: number; totalMb: number; totalXfrs: number } | null;
 }
 
 export interface PrimaryStatsParseResult {
@@ -146,6 +146,21 @@ function parsePsiPayload(raw: string): MonitorPsiMetrics | null {
   return psi;
 }
 
+function parseMacIo(raw: string): { timestamp: number; totalMb: number; totalXfrs: number } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const [tsStr, rest] = trimmed.split(';');
+  if (!tsStr || !rest) return null;
+  const [mbStr, xfrsStr] = rest.split(':');
+  const timestamp = Number(tsStr);
+  const totalMb = Number(mbStr);
+  const totalXfrs = Number(xfrsStr);
+  if (!Number.isFinite(timestamp) || timestamp <= 0 || !Number.isFinite(totalMb) || !Number.isFinite(totalXfrs)) {
+    return null;
+  }
+  return { timestamp, totalMb, totalXfrs };
+}
+
 export function parsePrimaryStatsOutput(
   rawStdout: string,
   prevDelta: TelemetryDeltaState = {},
@@ -171,6 +186,9 @@ export function parsePrimaryStatsOutput(
   const parts = combined.split('|');
   let osFamily: MonitorOsFamily = 'unknown';
   let cpuDirect: number | null = null;
+  let cpuBreakUser: number | null = null;
+  let cpuBreakSys: number | null = null;
+  let cpuBreakIdle: number | null = null;
   let cpuRawTotal: number | null = null;
   let cpuRawIdle: number | null = null;
   let cpuRawIowait = 0;
@@ -193,11 +211,11 @@ export function parsePrimaryStatsOutput(
   let swapTotal: number | null = null;
   let swapUsed: number | null = null;
   let psi: MonitorPsiMetrics | null = null;
-  const topProcesses: MonitorTopProcess[] = [];
   let disks: MonitorDiskRow[] = [];
   let inodesMap = new Map<string, { inodeUsed: number; inodeTotal: number; inodePercent: number }>();
   let diskIo: DiskIoSnapshot | null = null;
   let partitionIo: DiskIoSnapshot | null = null;
+  let macIo: { timestamp: number; totalMb: number; totalXfrs: number } | null = null;
   let diskMounts = '';
   const networkInterfaces: RawNetInterfaceSample[] = [];
   let tcpRetransmitsRaw: number | null = null;
@@ -225,14 +243,31 @@ export function parsePrimaryStatsOutput(
         osFamily = fam;
       }
     } else if (part.startsWith('CPU:')) {
-      const val = Number.parseFloat(part.slice(4).trim());
-      if (Number.isFinite(val)) cpuDirect = Math.min(100, Math.max(0, Math.round(val)));
+      const raw = part.slice(4).trim();
+      if (raw !== '') {
+        const val = Number.parseFloat(raw);
+        if (Number.isFinite(val)) cpuDirect = Number(Math.min(100, Math.max(0, val)).toFixed(1));
+      }
+    } else if (part.startsWith('CPUBREAK:')) {
+      const cols = part.slice(9).trim().split(/\s+/);
+      if (cols.length >= 3) {
+        const u = Number.parseFloat(cols[0]);
+        const s = Number.parseFloat(cols[1]);
+        const id = Number.parseFloat(cols[2]);
+        if (Number.isFinite(u) && Number.isFinite(s) && Number.isFinite(id)) {
+          cpuBreakUser = Number(Math.max(0, Math.min(100, u)).toFixed(1));
+          cpuBreakSys = Number(Math.max(0, Math.min(100, s)).toFixed(1));
+          cpuBreakIdle = Number(Math.max(0, Math.min(100, id)).toFixed(1));
+        }
+      }
     } else if (part.startsWith('PARTITIONIO:')) {
       partitionIo = parseDiskIo(part.slice(12));
     } else if (part.startsWith('DISKMOUNTS:')) {
       diskMounts = part.slice(11);
     } else if (part.startsWith('DISKIO:')) {
       diskIo = parseDiskIo(part.slice(7));
+    } else if (part.startsWith('MACIO:')) {
+      macIo = parseMacIo(part.slice(6));
     } else if (part.startsWith('CPURAW:')) {
       sawCpuRaw = true;
       const rawParts = part.slice(7).trim().split(/\s+/);
@@ -296,7 +331,11 @@ export function parsePrimaryStatsOutput(
         if (Number.isFinite(free)) memFree = free;
         if (Number.isFinite(buffers)) memBuffers = buffers;
         if (Number.isFinite(cached)) memCached = cached;
-        if (memTotal !== null && memFree !== null && memBuffers !== null && memCached !== null) {
+
+        const memAvail = memParts.length >= 9 ? Number.parseInt(memParts[8], 10) : -1;
+        if (memTotal !== null && Number.isFinite(memAvail) && memAvail >= 0) {
+          memUsed = Math.max(0, memTotal - memAvail);
+        } else if (memTotal !== null && memFree !== null && memBuffers !== null && memCached !== null) {
           memUsed = Math.max(0, memTotal - memFree - memBuffers - memCached);
         }
         if (memParts.length >= 6) {
@@ -316,19 +355,6 @@ export function parsePrimaryStatsOutput(
       }
     } else if (part.startsWith('PSI:')) {
       psi = parsePsiPayload(part.slice(4));
-    } else if (part.startsWith('PROCS:')) {
-      const procsStr = part.slice(6).trim();
-      if (procsStr) {
-        for (const entry of procsStr.split(',')) {
-          const procParts = entry.split(';');
-          if (procParts.length >= 3) {
-            const pid = procParts[0];
-            const memPercent = Number.parseFloat(procParts[1]);
-            const command = procParts.slice(2).join(';');
-            if (Number.isFinite(memPercent)) topProcesses.push({ pid, memPercent, command });
-          }
-        }
-      }
     } else if (part.startsWith('DISKS:')) {
       disks = parseDisksPayload(part.slice(6));
     } else if (part.startsWith('INODES:')) {
@@ -400,13 +426,32 @@ export function parsePrimaryStatsOutput(
 
   if (osFamily === 'unknown' && sawCpuRaw) osFamily = 'linux';
 
-  const diskRates = diskIoRates(diskIo, prevDelta.prevDiskIo);
+  let diskRates = diskIoRates(diskIo, prevDelta.prevDiskIo);
+  if (
+    diskRates.diskReadSpeed == null &&
+    macIo &&
+    prevDelta.prevMacIo &&
+    macIo.timestamp > prevDelta.prevMacIo.timestamp &&
+    macIo.totalMb >= prevDelta.prevMacIo.totalMb
+  ) {
+    const dt = macIo.timestamp - prevDelta.prevMacIo.timestamp;
+    const deltaBytes = (macIo.totalMb - prevDelta.prevMacIo.totalMb) * 1048576;
+    const deltaXfrs = Math.max(0, macIo.totalXfrs - prevDelta.prevMacIo.totalXfrs);
+    diskRates = {
+      ...diskRates,
+      diskReadSpeed: deltaBytes / dt,
+      diskWriteSpeed: 0,
+      diskReadIops: Number((deltaXfrs / dt).toFixed(1)),
+      diskWriteIops: 0,
+    };
+  }
+
   disks = withPartitionIo(disks, diskMounts, partitionIo, prevDelta.prevPartitionIo).map((disk) => {
     const inode = inodesMap.get(disk.mountPoint);
     return inode ? { ...disk, ...inode } : disk;
   });
 
-  // Network rates (bytes/s, pps, errors/drops delta, TCP retransmits/s)
+  // Network rates (bytes/s, pps, errors/drops delta + drops/sec, TCP retransmits/s)
   const prevNet = prevDelta.prevNet;
   const timeDelta = prevNet && prevNet.timestamp > 0 ? (now - prevNet.timestamp) / 1000 : 0;
   let netRxSpeed = 0;
@@ -456,6 +501,7 @@ export function parsePrimaryStatsOutput(
       txPps,
     });
   }
+  const netDropsPerSec = networkReady && timeDelta > 0 ? Number((netDropsDelta / timeDelta).toFixed(2)) : 0;
 
   let tcpRetransmitsPerSec: number | null = null;
   if (
@@ -467,12 +513,12 @@ export function parsePrimaryStatsOutput(
     tcpRetransmitsPerSec = Number(((tcpRetransmitsRaw - prevNet.tcpRetransmits) / timeDelta).toFixed(2));
   }
 
-  // CPU delta + breakdown
+  // CPU delta + breakdown (1-decimal precision)
   const prevCpu = prevDelta.prevCpu;
   let cpu: number | null = null;
-  let cpuUser: number | null = null;
-  let cpuSystem: number | null = null;
-  let cpuIdle: number | null = null;
+  let cpuUser: number | null = cpuBreakUser;
+  let cpuSystem: number | null = cpuBreakSys;
+  let cpuIdle: number | null = cpuBreakIdle;
   let cpuIowait: number | null = null;
   let cpuSteal: number | null = null;
   let contextSwitchesPerSec: number | null = null;
@@ -483,7 +529,7 @@ export function parsePrimaryStatsOutput(
     const totalDelta = cpuRawTotal - prevCpu.total;
     const idleDelta = cpuRawIdle - prevCpu.idle;
     if (totalDelta > 0) {
-      cpu = Math.max(0, Math.min(100, Math.round(100 - (idleDelta / totalDelta) * 100)));
+      cpu = Number(Math.max(0, Math.min(100, 100 - (idleDelta / totalDelta) * 100)).toFixed(1));
       cpuIdle = Number(Math.max(0, Math.min(100, (idleDelta / totalDelta) * 100)).toFixed(1));
       const iowaitDelta = cpuRawIowait - prevCpu.iowait;
       const stealDelta = cpuRawSteal - prevCpu.steal;
@@ -510,6 +556,7 @@ export function parsePrimaryStatsOutput(
     cpu = cpuDirect;
   }
 
+  // Only populate per-core utilization once a valid prior sample exists (never fake 0%s on first load).
   if (cpuPerCoreRaw.length > 0 && prevCpu && prevCpu.perCore.length > 0) {
     cpuPerCore = cpuPerCoreRaw.map((core, index) => {
       const prevCore = prevCpu.perCore[index];
@@ -522,8 +569,6 @@ export function parsePrimaryStatsOutput(
       }
       return 0;
     });
-  } else if (cpuPerCoreRaw.length > 0) {
-    cpuPerCore = cpuPerCoreRaw.map(() => 0);
   }
 
   if (cpu === null && memTotal === null && cpuCores === null) {
@@ -554,6 +599,7 @@ export function parsePrimaryStatsOutput(
     },
     prevDiskIo: diskIo,
     prevPartitionIo: partitionIo,
+    prevMacIo: macIo ?? prevDelta.prevMacIo,
   };
 
   return {
@@ -590,7 +636,6 @@ export function parsePrimaryStatsOutput(
       memCached,
       swapTotal,
       swapUsed,
-      topProcesses,
       diskPercent: rootDisk ? rootDisk.percent : null,
       diskUsed: rootDisk ? rootDisk.used : null,
       diskTotal: rootDisk ? rootDisk.total : null,
@@ -603,6 +648,7 @@ export function parsePrimaryStatsOutput(
       netTxPps,
       netErrorsDelta,
       netDropsDelta,
+      netDropsPerSec,
       tcpRetransmitsPerSec,
       fdUsed,
       fdMax,
@@ -620,11 +666,72 @@ export function parsePrimaryStatsOutput(
   };
 }
 
+function parseBusyBoxRssKb(raw: string): number {
+  const m = raw.trim().match(/^([0-9.]+)([kKmMgG]?)$/);
+  if (!m) return 0;
+  const val = Number.parseFloat(m[1]);
+  if (!Number.isFinite(val)) return 0;
+  const unit = m[2].toLowerCase();
+  if (unit === 'g') return Math.round(val * 1024 * 1024);
+  if (unit === 'm') return Math.round(val * 1024);
+  return Math.round(val);
+}
+
 export function parseProcessesOutput(stdout: string): ProcessRow[] {
   const rows: ProcessRow[] = [];
+  let mode: 'standard' | 'busybox' | 'windows' = 'standard';
+
   for (const rawLine of String(stdout || '').split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
+    if (line === '__NC_PS_BUSYBOX__') {
+      mode = 'busybox';
+      continue;
+    }
+    if (line === '__NC_PS_WIN__') {
+      mode = 'windows';
+      continue;
+    }
+
+    if (mode === 'windows') {
+      const cols = rawLine.split('\t');
+      if (cols.length < 8) continue;
+      const pid = Number.parseInt(cols[0].trim(), 10);
+      const cpuPercent = Number.parseFloat(cols[2].trim());
+      const memPercent = Number.parseFloat(cols[3].trim());
+      const rssKb = Number.parseInt(cols[4].trim(), 10);
+      if (!Number.isSafeInteger(pid)) continue;
+      rows.push({
+        pid,
+        user: cols[1].trim() || '-',
+        cpuPercent: Number.isFinite(cpuPercent) ? cpuPercent : 0,
+        memPercent: Number.isFinite(memPercent) ? memPercent : 0,
+        rssKb: Number.isFinite(rssKb) ? rssKb : 0,
+        state: cols[5].trim() || 'R',
+        elapsed: cols[6].trim() || '-',
+        command: cols.slice(7).join('\t').trim(),
+      });
+      continue;
+    }
+
+    if (mode === 'busybox') {
+      const bb = line.match(/^(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.+)$/);
+      if (!bb) continue;
+      const pid = Number.parseInt(bb[1], 10);
+      if (!Number.isSafeInteger(pid)) continue;
+      rows.push({
+        pid,
+        user: bb[2],
+        cpuPercent: 0,
+        memPercent: 0,
+        rssKb: parseBusyBoxRssKb(bb[3]),
+        state: bb[4],
+        elapsed: '--',
+        command: bb[5].trim(),
+      });
+      continue;
+    }
+
     const match = line.match(/^(\d+)\s+(\S+)\s+([0-9.]+)\s+([0-9.]+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.+)$/);
     if (!match) continue;
     const pid = Number.parseInt(match[1], 10);
@@ -652,22 +759,33 @@ export function parseServicesAndContainersOutput(stdout: string): {
 } {
   const services: SystemdServiceRow[] = [];
   const containers: ContainerRow[] = [];
-  let section: 'none' | 'systemd' | 'docker' | 'podman' = 'none';
+  const containerStats = new Map<
+    string,
+    { cpuPercent: string; memUsage: string; memPercent: string; netIo: string; blockIo: string }
+  >();
+  let section:
+    | 'none'
+    | 'systemd'
+    | 'launchd'
+    | 'openrc'
+    | 'bsdsvc'
+    | 'winsvc'
+    | 'docker'
+    | 'dockerStats'
+    | 'podman'
+    | 'podmanStats' = 'none';
 
   for (const rawLine of String(stdout || '').split(/\r?\n/)) {
     const trimmed = rawLine.trim();
-    if (trimmed === '__NC_SYSTEMD__') {
-      section = 'systemd';
-      continue;
-    }
-    if (trimmed === '__NC_DOCKER__') {
-      section = 'docker';
-      continue;
-    }
-    if (trimmed === '__NC_PODMAN__') {
-      section = 'podman';
-      continue;
-    }
+    if (trimmed === '__NC_SYSTEMD__') { section = 'systemd'; continue; }
+    if (trimmed === '__NC_LAUNCHD__') { section = 'launchd'; continue; }
+    if (trimmed === '__NC_OPENRC__') { section = 'openrc'; continue; }
+    if (trimmed === '__NC_BSDSVC__') { section = 'bsdsvc'; continue; }
+    if (trimmed === '__NC_WINSVC__') { section = 'winsvc'; continue; }
+    if (trimmed === '__NC_DOCKER__') { section = 'docker'; continue; }
+    if (trimmed === '__NC_DOCKER_STATS__') { section = 'dockerStats'; continue; }
+    if (trimmed === '__NC_PODMAN__') { section = 'podman'; continue; }
+    if (trimmed === '__NC_PODMAN_STATS__') { section = 'podmanStats'; continue; }
     if (!trimmed) continue;
 
     if (section === 'systemd') {
@@ -679,6 +797,59 @@ export function parseServicesAndContainersOutput(stdout: string): {
           activeState: m[3],
           subState: m[4],
           description: m[5].trim(),
+          manager: 'systemd',
+        });
+      }
+    } else if (section === 'launchd') {
+      const m = trimmed.match(/^(-|\d+)\s+(-?\d+)\s+(.+)$/);
+      if (m) {
+        const running = m[1] !== '-';
+        const exitCode = Number.parseInt(m[2], 10);
+        services.push({
+          unit: m[3].trim(),
+          loadState: 'loaded',
+          activeState: running ? 'active' : exitCode !== 0 ? 'failed' : 'inactive',
+          subState: running ? `pid ${m[1]}` : `exit ${m[2]}`,
+          description: 'launchd job',
+          manager: 'launchd',
+        });
+      }
+    } else if (section === 'openrc') {
+      const m = trimmed.match(/^([a-zA-Z0-9._-]+)\s+\[\s*([^\]]+?)\s*\]/);
+      if (m) {
+        const st = m[2].trim().toLowerCase();
+        services.push({
+          unit: m[1],
+          loadState: 'loaded',
+          activeState: st === 'started' ? 'active' : st === 'crashed' ? 'failed' : 'inactive',
+          subState: st,
+          description: 'OpenRC service',
+          manager: 'openrc',
+        });
+      }
+    } else if (section === 'bsdsvc') {
+      if (trimmed.startsWith('/')) {
+        const unit = trimmed.split('/').pop() || trimmed;
+        services.push({
+          unit,
+          loadState: 'enabled',
+          activeState: 'active',
+          subState: 'rc.d',
+          description: trimmed,
+          manager: 'bsd',
+        });
+      }
+    } else if (section === 'winsvc') {
+      const cols = rawLine.split('\t');
+      if (cols.length >= 4) {
+        const rawStatus = cols[2].trim().toLowerCase();
+        services.push({
+          unit: cols[0].trim(),
+          loadState: cols[1].trim(),
+          activeState: rawStatus === 'running' ? 'active' : rawStatus === 'stopped' ? 'inactive' : rawStatus,
+          subState: cols[2].trim(),
+          description: cols.slice(3).join('\t').trim(),
+          manager: 'windows',
         });
       }
     } else if (section === 'docker' || section === 'podman') {
@@ -696,19 +867,59 @@ export function parseServicesAndContainersOutput(stdout: string): {
           ports: (cols[5] ?? '').trim(),
         });
       }
+    } else if (section === 'dockerStats' || section === 'podmanStats') {
+      const cols = rawLine.split('\t');
+      if (cols.length >= 6) {
+        const runtime = section === 'dockerStats' ? 'docker' : 'podman';
+        const shortId = cols[0].trim().slice(0, 12);
+        if (shortId) {
+          containerStats.set(`${runtime}:${shortId}`, {
+            cpuPercent: cols[1].trim(),
+            memUsage: cols[2].trim(),
+            memPercent: cols[3].trim(),
+            netIo: cols[4].trim(),
+            blockIo: cols[5].trim(),
+          });
+        }
+      }
     }
   }
+
+  for (const c of containers) {
+    const st = containerStats.get(`${c.runtime}:${c.id}`);
+    if (st) {
+      c.cpuPercent = st.cpuPercent;
+      c.memUsage = st.memUsage;
+      c.memPercent = st.memPercent;
+      c.netIo = st.netIo;
+      c.blockIo = st.blockIo;
+    }
+  }
+
   return { services, containers };
 }
 
 function parseAddressPort(endpoint: string): { address: string; port: number | null } {
   const clean = endpoint.trim();
-  const idx = clean.lastIndexOf(':');
-  if (idx < 0) return { address: clean, port: null };
-  const address = clean.slice(0, idx).replace(/^\[|\]$/g, '');
-  const portStr = clean.slice(idx + 1);
-  const port = /^\d+$/.test(portStr) ? Number.parseInt(portStr, 10) : null;
-  return { address, port };
+  const colonIdx = clean.lastIndexOf(':');
+  if (colonIdx >= 0) {
+    const address = clean.slice(0, colonIdx).replace(/^\[|\]$/g, '');
+    const portStr = clean.slice(colonIdx + 1);
+    const port = /^\d+$/.test(portStr) ? Number.parseInt(portStr, 10) : null;
+    return { address, port };
+  }
+  // BSD/macOS netstat dot-port syntax (e.g. 127.0.0.1.8080, *.22, ::1.5432)
+  const dotIdx = clean.lastIndexOf('.');
+  if (dotIdx >= 0) {
+    const portStr = clean.slice(dotIdx + 1);
+    if (/^\d+$/.test(portStr) || portStr === '*') {
+      return {
+        address: clean.slice(0, dotIdx),
+        port: /^\d+$/.test(portStr) ? Number.parseInt(portStr, 10) : null,
+      };
+    }
+  }
+  return { address: clean, port: null };
 }
 
 export function parsePortsOutput(stdout: string): {
@@ -724,36 +935,52 @@ export function parsePortsOutput(stdout: string): {
     timeWait: 0,
     closeWait: 0,
     other: 0,
+    available: false,
   };
-  let section: 'ports' | 'summary' = 'ports';
+  let section: 'ports' | 'portsWin' | 'summary' = 'ports';
 
   for (const rawLine of String(stdout || '').split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    if (line === '__NC_PORTS__') {
-      section = 'ports';
-      continue;
-    }
-    if (line === '__NC_SOCKSUMMARY__') {
-      section = 'summary';
-      continue;
-    }
+    if (line === '__NC_PORTS__') { section = 'ports'; continue; }
+    if (line === '__NC_PORTS_WIN__') { section = 'portsWin'; continue; }
+    if (line === '__NC_SOCKSUMMARY__') { section = 'summary'; continue; }
 
     if (section === 'summary') {
       const [stateKey, countRaw] = line.split(':');
       const count = Number.parseInt(countRaw, 10);
       if (!Number.isFinite(count) || count <= 0) continue;
+      summary.available = true;
       summary.total += count;
       const upper = stateKey.toUpperCase();
       if (upper === 'ESTAB' || upper === 'ESTABLISHED') summary.established += count;
       else if (upper === 'LISTEN') summary.listen += count;
-      else if (upper === 'SYN-RECV' || upper === 'SYN_RECV') summary.synRecv += count;
-      else if (upper === 'TIME-WAIT' || upper === 'TIME_WAIT') summary.timeWait += count;
-      else if (upper === 'CLOSE-WAIT' || upper === 'CLOSE_WAIT') summary.closeWait += count;
+      else if (upper === 'SYN-RECV' || upper === 'SYN_RECV' || upper === 'SYNRECEIVED') summary.synRecv += count;
+      else if (upper === 'TIME-WAIT' || upper === 'TIME_WAIT' || upper === 'TIMEWAIT') summary.timeWait += count;
+      else if (upper === 'CLOSE-WAIT' || upper === 'CLOSE_WAIT' || upper === 'CLOSEWAIT') summary.closeWait += count;
       else summary.other += count;
       continue;
     }
 
+    if (section === 'portsWin') {
+      const cols = rawLine.split('\t');
+      if (cols.length >= 7) {
+        const portNum = Number.parseInt(cols[3].trim(), 10);
+        const pidNum = Number.parseInt(cols[6].trim(), 10);
+        ports.push({
+          protocol: cols[0].trim().toLowerCase(),
+          state: cols[1].trim().toUpperCase(),
+          localAddress: cols[2].trim(),
+          port: Number.isFinite(portNum) ? portNum : null,
+          peerAddress: cols[4].trim(),
+          process: cols[5].trim(),
+          pid: Number.isFinite(pidNum) ? pidNum : null,
+        });
+      }
+      continue;
+    }
+
+    // Modern & legacy ss output
     const ssMatch = line.match(/^(tcp|udp|tcp6|udp6)\s+(\S+)\s+\d+\s+\d+\s+(\S+)\s+(\S+)(?:\s+(.*))?$/i);
     if (ssMatch) {
       const { address, port } = parseAddressPort(ssMatch[3]);
@@ -771,39 +998,70 @@ export function parsePortsOutput(stdout: string): {
       continue;
     }
 
-    const nsMatch = line.match(/^(tcp|udp|tcp6|udp6)\s+\d+\s+\d+\s+(\S+)\s+(\S+)\s+(\S+)?(?:\s+(\d+)\/(\S+))?$/i);
+    // Linux netstat -tulnp (handles BOTH TCP with state column AND UDP where state is omitted and pid/proc is in col 6)
+    // Also supports BSD/macOS netstat -an (tcp4/tcp6/udp4/udp6 with dot-port)
+    const nsMatch = line.match(/^(tcp46|tcp4|tcp6|tcp|udp46|udp4|udp6|udp)\s+\d+\s+\d+\s+(\S+)\s+(\S+)(?:\s+(.*))?$/i);
     if (nsMatch) {
+      const proto = nsMatch[1].toLowerCase().replace('46', '6').replace('4', '');
       const { address, port } = parseAddressPort(nsMatch[2]);
-      ports.push({
-        protocol: nsMatch[1].toLowerCase(),
-        state: (nsMatch[4] && !nsMatch[4].includes('/') ? nsMatch[4] : 'LISTEN').toUpperCase(),
-        localAddress: address,
-        port,
-        peerAddress: nsMatch[3],
-        process: nsMatch[6] ?? '',
-        pid: nsMatch[5] ? Number.parseInt(nsMatch[5], 10) : null,
-      });
+      const restTokens = (nsMatch[4] ?? '').trim().split(/\s+/).filter(Boolean);
+      let state = proto.startsWith('udp') ? 'UNCONN' : 'LISTEN';
+      let pid: number | null = null;
+      let proc = '';
+      for (const tok of restTokens) {
+        const pidProc = tok.match(/^(\d+)\/(.+)$/);
+        if (pidProc) {
+          pid = Number.parseInt(pidProc[1], 10);
+          proc = pidProc[2];
+        } else if (tok !== '-' && /^[A-Z_]+$/i.test(tok)) {
+          state = tok.toUpperCase();
+        }
+      }
+      if (state === 'LISTEN' || state === 'UNCONN' || proto.startsWith('udp')) {
+        ports.push({
+          protocol: proto,
+          state,
+          localAddress: address,
+          port,
+          peerAddress: nsMatch[3],
+          process: proc,
+          pid,
+        });
+      }
       continue;
     }
 
-    const lsofMatch = line.match(/^(\S+)\s+(\d+)\s+\S+\s+\S+\s+(IPv[46])\s+\S+\s+\S+\s+(TCP|UDP)\s+(\S+)\s+\(LISTEN\)$/);
-    if (lsofMatch) {
-      const { address, port } = parseAddressPort(lsofMatch[5]);
+    // lsof TCP (LISTEN) and UDP endpoints
+    const lsofTcp = line.match(/^(\S+)\s+(\d+)\s+\S+\s+\S+\s+(IPv[46])\s+\S+\s+\S+\s+(TCP)\s+(\S+)\s+\(LISTEN\)$/);
+    if (lsofTcp) {
+      const { address, port } = parseAddressPort(lsofTcp[5]);
       ports.push({
-        protocol: lsofMatch[4].toLowerCase() + (lsofMatch[3] === 'IPv6' ? '6' : ''),
+        protocol: lsofTcp[3] === 'IPv6' ? 'tcp6' : 'tcp',
         state: 'LISTEN',
         localAddress: address,
         port,
         peerAddress: '*',
-        process: lsofMatch[1],
-        pid: Number.parseInt(lsofMatch[2], 10),
+        process: lsofTcp[1],
+        pid: Number.parseInt(lsofTcp[2], 10),
       });
+      continue;
     }
-  }
-
-  if (summary.total === 0 && ports.length > 0) {
-    summary.listen = ports.filter((p) => p.state === 'LISTEN' || p.state === 'UNCONN').length;
-    summary.total = ports.length;
+    const lsofUdp = line.match(/^(\S+)\s+(\d+)\s+\S+\s+\S+\s+(IPv[46])\s+\S+\s+\S+\s+(UDP)\s+(\S+)$/);
+    if (lsofUdp) {
+      const endpoint = lsofUdp[5].split('->')[0];
+      const { address, port } = parseAddressPort(endpoint);
+      if (port != null) {
+        ports.push({
+          protocol: lsofUdp[3] === 'IPv6' ? 'udp6' : 'udp',
+          state: 'UNCONN',
+          localAddress: address,
+          port,
+          peerAddress: '*',
+          process: lsofUdp[1],
+          pid: Number.parseInt(lsofUdp[2], 10),
+        });
+      }
+    }
   }
 
   return { ports, summary };
@@ -817,8 +1075,25 @@ export function parseSystemAuditOutput(stdout: string): SystemAuditSnapshot {
     recentLogins: [],
     failedAuthCount: null,
     rebootRequired: false,
+    upgradablePackages: null,
+    packageManager: null,
+    scheduledTasks: [],
+    storageHealth: [],
+    interfaces: [],
   };
-  let section: 'none' | 'fd' | 'reboot' | 'who' | 'last' | 'failed' = 'none';
+  let section:
+    | 'none'
+    | 'fd'
+    | 'reboot'
+    | 'who'
+    | 'last'
+    | 'failed'
+    | 'updates'
+    | 'timers'
+    | 'cron'
+    | 'smart'
+    | 'ifaces' = 'none';
+
   for (const rawLine of String(stdout || '').split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line === '__NC_FD__') { section = 'fd'; continue; }
@@ -826,6 +1101,11 @@ export function parseSystemAuditOutput(stdout: string): SystemAuditSnapshot {
     if (line === '__NC_WHO__') { section = 'who'; continue; }
     if (line === '__NC_LAST__') { section = 'last'; continue; }
     if (line === '__NC_FAILEDAUTH__') { section = 'failed'; continue; }
+    if (line === '__NC_UPDATES__') { section = 'updates'; continue; }
+    if (line === '__NC_TIMERS__') { section = 'timers'; continue; }
+    if (line === '__NC_CRON__') { section = 'cron'; continue; }
+    if (line === '__NC_SMART__') { section = 'smart'; continue; }
+    if (line === '__NC_IFACES__') { section = 'ifaces'; continue; }
     if (!line) continue;
 
     if (section === 'fd') {
@@ -855,6 +1135,61 @@ export function parseSystemAuditOutput(stdout: string): SystemAuditSnapshot {
     } else if (section === 'failed') {
       const n = Number.parseInt(line, 10);
       if (Number.isFinite(n) && n >= 0) result.failedAuthCount = n;
+    } else if (section === 'updates') {
+      const [mgr, cnt] = line.split(':');
+      const n = Number.parseInt(cnt, 10);
+      if (mgr && Number.isFinite(n) && n >= 0) {
+        result.packageManager = mgr.trim();
+        result.upgradablePackages = n;
+      }
+    } else if (section === 'timers') {
+      const m = line.match(/^(.+?)\s{2,}(\S+\.timer)\s+(\S+)$/);
+      if (m) {
+        result.scheduledTasks!.push({
+          name: m[2],
+          schedule: m[3],
+          nextRun: m[1].trim(),
+          source: 'systemd',
+        });
+      }
+    } else if (section === 'cron') {
+      const parts = line.split(/\s+/);
+      if (parts.length >= 6) {
+        result.scheduledTasks!.push({
+          name: parts.slice(5).join(' '),
+          schedule: parts.slice(0, 5).join(' '),
+          source: 'cron',
+        });
+      } else if (line.startsWith('@') && parts.length >= 2) {
+        result.scheduledTasks!.push({
+          name: parts.slice(1).join(' '),
+          schedule: parts[0],
+          source: 'cron',
+        });
+      }
+    } else if (section === 'smart') {
+      const cols = rawLine.split('\t');
+      if (cols.length >= 2) {
+        result.storageHealth!.push({ device: cols[0].trim(), status: cols[1].trim() });
+      }
+    } else if (section === 'ifaces') {
+      const tabCols = rawLine.split('\t');
+      if (tabCols.length >= 3) {
+        result.interfaces!.push({
+          name: tabCols[0].trim(),
+          state: tabCols[1].trim(),
+          addresses: tabCols[2].trim(),
+        });
+      } else {
+        const sp = line.match(/^(\S+)\s+(\S+)\s*(.*)$/);
+        if (sp) {
+          result.interfaces!.push({
+            name: sp[1],
+            state: sp[2],
+            addresses: sp[3].trim() || '--',
+          });
+        }
+      }
     }
   }
   return result;

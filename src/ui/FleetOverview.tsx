@@ -19,6 +19,7 @@ import {
   formatRelativeAge,
   formatUptime,
 } from '../domain/formatting';
+import { computeSessionUptimePercent } from '../domain/healthChecks';
 import type { I18nKey, MonitorLocale } from '../domain/i18n';
 import { MONITOR_RANGES } from '../domain/panels';
 import type {
@@ -29,7 +30,7 @@ import type {
   MonitorPanel,
   MonitorRangeMinutes,
 } from '../domain/types';
-import { isHostStateStale } from '../services/monitorEngine';
+import { isHostStateStale, isProbeProtocol } from '../services/monitorEngine';
 import { CompareView } from './CompareView';
 import { MonitorIcon } from './MonitorIcon';
 
@@ -43,6 +44,8 @@ export interface FleetOverviewProps {
   hiddenColumns: readonly string[];
   thresholds: AlertThresholds;
   running: boolean;
+  now?: number;
+  theme?: string;
   locale: MonitorLocale;
   t: (key: I18nKey) => string;
   onUpdatePanel: (patch: Partial<MonitorPanel>) => void;
@@ -74,6 +77,22 @@ const OPTIONAL_TABLE_COLUMNS = [
   'tags',
   'updated',
 ] as const;
+
+const COLUMN_LABEL_KEY: Record<(typeof OPTIONAL_TABLE_COLUMNS)[number], I18nKey> = {
+  health: 'colHealth',
+  cpu: 'colCpu',
+  memory: 'colMemory',
+  disk: 'colDisk',
+  iops: 'colIops',
+  network: 'colNetwork',
+  drops: 'colDrops',
+  gpu: 'colGpu',
+  load: 'colLoad',
+  uptime: 'colUptime',
+  latency: 'colLatency',
+  tags: 'colTags',
+  updated: 'colUpdated',
+};
 
 function statusBadgeClass(status: HostRuntimeState['status'] | 'stale'): string {
   if (status === 'live') return 'nm-badge nm-badge-ok';
@@ -114,6 +133,8 @@ export function FleetOverview({
   hiddenColumns,
   thresholds,
   running,
+  now = Date.now(),
+  theme = 'dark',
   locale,
   t,
   onUpdatePanel,
@@ -133,11 +154,13 @@ export function FleetOverview({
   const [filterMode, setFilterMode] = useState<FleetFilterMode>('all');
   const [colsOpen, setColsOpen] = useState(false);
   const [gridSort, setGridSort] = useState<PluginDataGridSort | null>(null);
-  const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
+  const [selectedHostId, setSelectedHostId] = useState<string | null>(null);
 
-  const now = Date.now();
   const rangeMs = panel.range * 60_000;
   const intervalMs = panel.interval * 1_000;
+  const emptyIconSrc = theme.toLowerCase().includes('light')
+    ? 'asset:assets/plugin-icon-light.png'
+    : 'asset:assets/plugin-icon-dark.png';
 
   const enriched = useMemo(() => {
     return hosts.map((host) => {
@@ -146,12 +169,14 @@ export function FleetOverview({
       const effectiveStatus = stale ? ('stale' as const) : (state?.status ?? 'idle');
       const { health } = evaluateHostHealth(state, thresholds);
       const memPct = formatMemoryPercent(state?.stats?.memUsed, state?.stats?.memTotal);
+      const sessionSla = computeSessionUptimePercent(state?.liveSamples, state?.totalSamples);
       return {
         host,
         state,
         effectiveStatus,
         health,
         memPct,
+        sessionSla,
         pinned: pinnedHostIds.has(host.hostId),
       };
     });
@@ -227,17 +252,17 @@ export function FleetOverview({
     () => [
       { name: 'host', type: 'text', width: 200, sortable: true },
       { name: 'status', type: 'text', width: 90, sortable: true },
-      { name: 'health', type: 'text', width: 88, sortable: true },
+      { name: 'health', type: 'number', width: 88, sortable: true },
       { name: 'cpu', type: 'number', width: 84, sortable: true },
-      { name: 'memory', type: 'text', width: 140, sortable: true },
+      { name: 'memory', type: 'number', width: 140, sortable: true },
       { name: 'disk', type: 'number', width: 82, sortable: true },
       { name: 'iops', type: 'text', width: 112 },
       { name: 'network', type: 'text', width: 150 },
-      { name: 'drops', type: 'text', width: 78 },
-      { name: 'gpu', type: 'text', width: 82 },
+      { name: 'drops', type: 'number', width: 78, sortable: true },
+      { name: 'gpu', type: 'number', width: 82, sortable: true },
       { name: 'load', type: 'text', width: 115 },
-      { name: 'uptime', type: 'text', width: 90 },
-      { name: 'latency', type: 'text', width: 80, sortable: true },
+      { name: 'uptime', type: 'number', width: 90, sortable: true },
+      { name: 'latency', type: 'number', width: 80, sortable: true },
       { name: 'tags', type: 'text', width: 120 },
       { name: 'updated', type: 'text', width: 90 },
     ],
@@ -247,6 +272,9 @@ export function FleetOverview({
   const tableRows = useMemo(() => {
     const mapped = filtered.map((item) => {
       const s = item.state?.stats;
+      const isProbe = item.state?.mode === 'probe' || isProbeProtocol(item.host.protocol);
+      const latencyVal = isProbe ? item.state?.probe?.rttMs : (s?.latencyMs ?? s?.responseLatencyMs);
+      const dropsTotal = s?.networkReady ? (s.netDropsDelta ?? 0) + (s.netErrorsDelta ?? 0) : -1;
       const netText =
         s && s.networkReady
           ? `↓${formatMonitorRate(s.netRxSpeed)} ↑${formatMonitorRate(s.netTxSpeed)}`
@@ -257,6 +285,14 @@ export function FleetOverview({
           : '--';
       return {
         _hostId: item.host.hostId,
+        _health: item.health.score,
+        _cpu: s?.cpu ?? -1,
+        _memory: item.memPct ?? -1,
+        _disk: s?.diskPercent ?? -1,
+        _drops: dropsTotal,
+        _gpu: s?.gpu ?? -1,
+        _uptime: s?.uptimeSeconds ?? -1,
+        _latency: latencyVal ?? Number.POSITIVE_INFINITY,
         host: `${item.pinned ? '★ ' : ''}${item.host.label}${item.host.hostname ? ` (${item.host.hostname})` : ''}`,
         status: statusLabel(item.effectiveStatus, t),
         health: `${item.health.score} · ${
@@ -279,7 +315,7 @@ export function FleetOverview({
         gpu: s?.gpu != null ? `${s.gpu}%` : '--',
         load: formatLoadAverage(s?.loadAverage),
         uptime: formatUptime(s?.uptimeSeconds, locale),
-        latency: formatLatency(item.state?.mode === 'probe' ? item.state?.probe?.rttMs : (s?.latencyMs ?? s?.responseLatencyMs)),
+        latency: formatLatency(latencyVal),
         tags: (item.host.tags ?? []).join(', ') || '--',
         updated: formatRelativeAge(item.state?.updatedAt ?? 0, now, locale),
       };
@@ -288,18 +324,39 @@ export function FleetOverview({
     if (gridSort) {
       const dir = gridSort.direction === 'asc' ? 1 : -1;
       mapped.sort((a, b) => {
-        const av = String((a as Record<string, unknown>)[gridSort.column] ?? '');
-        const bv = String((b as Record<string, unknown>)[gridSort.column] ?? '');
-        return av.localeCompare(bv, undefined, { numeric: true }) * dir;
+        switch (gridSort.column) {
+          case 'health': return (a._health - b._health) * dir;
+          case 'cpu': return (a._cpu - b._cpu) * dir;
+          case 'memory': return (a._memory - b._memory) * dir;
+          case 'disk': return (a._disk - b._disk) * dir;
+          case 'drops': return (a._drops - b._drops) * dir;
+          case 'gpu': return (a._gpu - b._gpu) * dir;
+          case 'uptime': return (a._uptime - b._uptime) * dir;
+          case 'latency': return (a._latency - b._latency) * dir;
+          default: {
+            const av = String((a as Record<string, unknown>)[gridSort.column] ?? '');
+            const bv = String((b as Record<string, unknown>)[gridSort.column] ?? '');
+            return av.localeCompare(bv, undefined, { numeric: true }) * dir;
+          }
+        }
       });
     }
     return mapped;
   }, [filtered, gridSort, locale, now, t]);
 
-  const selectedTableItem =
-    selectedRowIdx != null && tableRows[selectedRowIdx]
-      ? filtered.find((item) => item.host.hostId === tableRows[selectedRowIdx]._hostId) ?? null
-      : null;
+  const selectedTableItem = useMemo(
+    () => (selectedHostId ? filtered.find((item) => item.host.hostId === selectedHostId) ?? null : null),
+    [filtered, selectedHostId],
+  );
+
+  const selectedTableIndices = useMemo(() => {
+    if (!selectedHostId) return [];
+    const idx = tableRows.findIndex((r) => r._hostId === selectedHostId);
+    return idx >= 0 ? [idx] : [];
+  }, [tableRows, selectedHostId]);
+
+  const canManualReorder =
+    panel.sort === 'manual' && !search.trim() && filterMode === 'all' && pinnedHostIds.size === 0;
 
   const handleToggleCompareHost = (hostId: string) => {
     const current = panel.compareHostIds ?? hosts.slice(0, Math.min(4, hosts.length)).map((h) => h.hostId);
@@ -491,7 +548,7 @@ export function FleetOverview({
                         checked={!hiddenColumns.includes(col)}
                         onChange={() => onToggleColumn(col)}
                       />
-                      <span>{col}</span>
+                      <span>{t(COLUMN_LABEL_KEY[col])}</span>
                     </label>
                   ))}
                 </div>
@@ -521,7 +578,7 @@ export function FleetOverview({
       {hosts.length === 0 ? (
         <div className="nm-content">
           <div className="nm-empty">
-            <img className="nm-empty-icon" src="asset:assets/plugin-icon-dark.png" alt="Netcatty Monitor" />
+            <img className="nm-empty-icon" src={emptyIconSrc} alt="Netcatty Monitor" />
             <h2 className="nm-empty-title">{t('emptyPanelTitle')}</h2>
             <p className="nm-empty-body">{t('emptyPanelBody')}</p>
             <button type="button" className="nm-btn nm-btn-primary" onClick={onAddHosts}>
@@ -537,6 +594,7 @@ export function FleetOverview({
           interval={panel.interval}
           range={panel.range}
           thresholds={thresholds}
+          now={now}
           t={t}
           onToggleCompareHost={handleToggleCompareHost}
           onInspectHost={onInspectHost}
@@ -546,7 +604,7 @@ export function FleetOverview({
           <div className="nm-wallboard-grid">
             {filtered.map((item) => {
               const s = item.state?.stats;
-              const isProbe = item.state?.mode === 'probe' || item.host.protocol === 'rdp' || item.host.protocol === 'vnc';
+              const isProbe = item.state?.mode === 'probe' || isProbeProtocol(item.host.protocol);
               const tileClass =
                 item.health.level === 'critical' || item.health.level === 'offline'
                   ? 'nm-wall-tile nm-wall-tile-crit'
@@ -556,14 +614,13 @@ export function FleetOverview({
                       ? 'nm-wall-tile nm-wall-tile-pending'
                       : 'nm-wall-tile';
               return (
-                <button
-                  key={item.host.hostId}
-                  type="button"
-                  className={tileClass}
-                  onClick={() => onInspectHost(item.host.hostId)}
-                >
+                <div key={item.host.hostId} className={tileClass}>
                   <div className="nm-wall-head">
-                    <div className="nm-wall-title-row">
+                    <button
+                      type="button"
+                      className="nm-wall-title-btn"
+                      onClick={() => onInspectHost(item.host.hostId)}
+                    >
                       <span
                         className={
                           item.health.level === 'critical' || item.health.level === 'offline'
@@ -579,53 +636,79 @@ export function FleetOverview({
                         {item.pinned ? '★ ' : ''}
                         {item.host.label}
                       </span>
+                    </button>
+                    <div className="nm-card-actions">
+                      <span className={statusBadgeClass(item.effectiveStatus)}>{item.health.score}</span>
+                      <button
+                        type="button"
+                        className="nm-btn nm-btn-sm nm-btn-ghost"
+                        title={t('removeHost')}
+                        onClick={() => onRemoveHost(item.host.hostId)}
+                      >
+                        ×
+                      </button>
                     </div>
-                    <span className={statusBadgeClass(item.effectiveStatus)}>{item.health.score}</span>
                   </div>
-                  {isProbe ? (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    className="nm-wall-body"
+                    onClick={() => onInspectHost(item.host.hostId)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') onInspectHost(item.host.hostId);
+                    }}
+                  >
+                    {isProbe ? (
+                      <div className="nm-wall-foot nm-mono">
+                        <span>{(item.host.protocol ?? 'RDP').toUpperCase()}</span>
+                        <span>{formatLatency(item.state?.probe?.rttMs)}</span>
+                      </div>
+                    ) : (
+                      <div className="nm-wall-bars nm-mono">
+                        <div className="nm-wall-metric-row">
+                          <span>CPU</span>
+                          <div className="nm-bar-track">
+                            <div
+                              className={barTone(s?.cpu, thresholds.cpuWarning, thresholds.cpuCritical)}
+                              style={{ width: `${Math.max(0, Math.min(100, s?.cpu ?? 0))}%` }}
+                            />
+                          </div>
+                          <span>{formatPercent(s?.cpu, 0)}</span>
+                        </div>
+                        <div className="nm-wall-metric-row">
+                          <span>MEM</span>
+                          <div className="nm-bar-track">
+                            <div
+                              className={barTone(item.memPct, thresholds.memoryWarning, thresholds.memoryCritical)}
+                              style={{ width: `${Math.max(0, Math.min(100, item.memPct ?? 0))}%` }}
+                            />
+                          </div>
+                          <span>{formatPercent(item.memPct, 0)}</span>
+                        </div>
+                        <div className="nm-wall-metric-row">
+                          <span>DSK</span>
+                          <div className="nm-bar-track">
+                            <div
+                              className={barTone(s?.diskPercent, thresholds.diskWarning, thresholds.diskCritical)}
+                              style={{ width: `${Math.max(0, Math.min(100, s?.diskPercent ?? 0))}%` }}
+                            />
+                          </div>
+                          <span>{formatPercent(s?.diskPercent, 0)}</span>
+                        </div>
+                      </div>
+                    )}
                     <div className="nm-wall-foot nm-mono">
-                      <span>{(item.host.protocol ?? 'RDP').toUpperCase()}</span>
-                      <span>{formatLatency(item.state?.probe?.rttMs)}</span>
+                      <span>{formatLatency(isProbe ? item.state?.probe?.rttMs : (s?.latencyMs ?? s?.responseLatencyMs))}</span>
+                      <span>
+                        {item.sessionSla != null
+                          ? `SLA ${item.sessionSla.toFixed(0)}%`
+                          : s?.gpu != null
+                            ? `GPU ${s.gpu}%`
+                            : formatUptime(s?.uptimeSeconds, locale)}
+                      </span>
                     </div>
-                  ) : (
-                    <div className="nm-wall-bars nm-mono">
-                      <div className="nm-wall-metric-row">
-                        <span>CPU</span>
-                        <div className="nm-bar-track">
-                          <div
-                            className={barTone(s?.cpu, thresholds.cpuWarning, thresholds.cpuCritical)}
-                            style={{ width: `${Math.max(0, Math.min(100, s?.cpu ?? 0))}%` }}
-                          />
-                        </div>
-                        <span>{formatPercent(s?.cpu, 0)}</span>
-                      </div>
-                      <div className="nm-wall-metric-row">
-                        <span>MEM</span>
-                        <div className="nm-bar-track">
-                          <div
-                            className={barTone(item.memPct, thresholds.memoryWarning, thresholds.memoryCritical)}
-                            style={{ width: `${Math.max(0, Math.min(100, item.memPct ?? 0))}%` }}
-                          />
-                        </div>
-                        <span>{formatPercent(item.memPct, 0)}</span>
-                      </div>
-                      <div className="nm-wall-metric-row">
-                        <span>DSK</span>
-                        <div className="nm-bar-track">
-                          <div
-                            className={barTone(s?.diskPercent, thresholds.diskWarning, thresholds.diskCritical)}
-                            style={{ width: `${Math.max(0, Math.min(100, s?.diskPercent ?? 0))}%` }}
-                          />
-                        </div>
-                        <span>{formatPercent(s?.diskPercent, 0)}</span>
-                      </div>
-                    </div>
-                  )}
-                  <div className="nm-wall-foot nm-mono">
-                    <span>{formatLatency(isProbe ? item.state?.probe?.rttMs : (s?.latencyMs ?? s?.responseLatencyMs))}</span>
-                    <span>{s?.gpu != null ? `GPU ${s.gpu}%` : formatUptime(s?.uptimeSeconds, locale)}</span>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -646,7 +729,7 @@ export function FleetOverview({
                 >
                   {t('inspectHost')}
                 </button>
-                {selectedTableItem.state?.mode === 'probe' ? (
+                {selectedTableItem.state?.mode === 'probe' || isProbeProtocol(selectedTableItem.host.protocol) ? (
                   <button
                     type="button"
                     className="nm-btn nm-btn-sm"
@@ -682,7 +765,10 @@ export function FleetOverview({
                 <button
                   type="button"
                   className="nm-btn nm-btn-sm nm-btn-danger"
-                  onClick={() => onRemoveHost(selectedTableItem.host.hostId)}
+                  onClick={() => {
+                    onRemoveHost(selectedTableItem.host.hostId);
+                    setSelectedHostId(null);
+                  }}
                 >
                   {t('removeHost')}
                 </button>
@@ -693,10 +779,15 @@ export function FleetOverview({
             <PluginDataGrid
               columns={tableColumns}
               rows={tableRows}
+              rowKeyField="_hostId"
+              selectedRowIndices={selectedTableIndices}
               hiddenColumns={[...hiddenColumns]}
               sort={gridSort}
               onSortChange={setGridSort}
-              onCellSelect={({ rowIndex }) => setSelectedRowIdx(rowIndex)}
+              onCellSelect={({ rowIndex }) => {
+                const row = tableRows[rowIndex];
+                setSelectedHostId(row?._hostId ?? null);
+              }}
               onCellDoubleClick={({ rowIndex }) => {
                 const row = tableRows[rowIndex];
                 if (row?._hostId) onInspectHost(row._hostId);
@@ -708,9 +799,11 @@ export function FleetOverview({
       ) : (
         <div className="nm-content">
           <div className="nm-card-grid">
-            {filtered.map((item, idx) => {
+            {filtered.map((item) => {
               const s = item.state?.stats;
               const points = item.state?.points ?? [];
+              const panelIdx = panel.hostIds.indexOf(item.host.hostId);
+              const isProbe = item.state?.mode === 'probe' || isProbeProtocol(item.host.protocol);
               const cardClass =
                 item.health.level === 'critical' || item.health.level === 'offline'
                   ? 'nm-host-card nm-host-card-critical'
@@ -771,6 +864,14 @@ export function FleetOverview({
                       >
                         {item.pinned ? '★' : '☆'}
                       </button>
+                      <button
+                        type="button"
+                        className="nm-btn nm-btn-sm nm-btn-ghost"
+                        title={t('removeHost')}
+                        onClick={() => onRemoveHost(item.host.hostId)}
+                      >
+                        ×
+                      </button>
                     </div>
                   </div>
 
@@ -781,7 +882,7 @@ export function FleetOverview({
                   )}
 
                   {/* Core Metric Sparklines + Progress Bars (or RDP/VNC Reachability Probe) */}
-                  {item.state?.mode === 'probe' || item.host.protocol === 'rdp' || item.host.protocol === 'vnc' ? (
+                  {isProbe ? (
                     <div className="nm-mini-metric">
                       <div className="nm-mini-head">
                         <span>
@@ -914,7 +1015,7 @@ export function FleetOverview({
 
                   {/* Compact Single-Line Telemetry Summary */}
                   <div className="nm-card-meta-line nm-mono">
-                    {item.state?.mode === 'probe' || item.host.protocol === 'rdp' || item.host.protocol === 'vnc'
+                    {isProbe
                       ? `${item.state?.probe?.reachable ? t('probeReachable') : t('probeUnreachable')} · ${formatLatency(item.state?.probe?.rttMs)}`
                       : `${t('metricLoad')} ${formatLoadAverage(s?.loadAverage)} · ${formatLatency(s?.latencyMs ?? s?.responseLatencyMs)} · ${formatUptime(s?.uptimeSeconds, locale)}`}
                   </div>
@@ -922,12 +1023,12 @@ export function FleetOverview({
                   {/* Card Footer & Quiet Quick Actions */}
                   <div className="nm-card-footer">
                     <div className="nm-card-actions">
-                      {panel.sort === 'manual' && (
+                      {canManualReorder && (
                         <>
                           <button
                             type="button"
                             className="nm-btn nm-btn-sm nm-btn-ghost"
-                            disabled={idx === 0}
+                            disabled={panelIdx <= 0}
                             title={t('moveUp')}
                             onClick={() => onReorderHost(item.host.hostId, 'up')}
                           >
@@ -936,7 +1037,7 @@ export function FleetOverview({
                           <button
                             type="button"
                             className="nm-btn nm-btn-sm nm-btn-ghost"
-                            disabled={idx === filtered.length - 1}
+                            disabled={panelIdx < 0 || panelIdx >= panel.hostIds.length - 1}
                             title={t('moveDown')}
                             onClick={() => onReorderHost(item.host.hostId, 'down')}
                           >
@@ -955,7 +1056,7 @@ export function FleetOverview({
                           {t('retryHost')}
                         </button>
                       )}
-                      {item.state?.mode === 'probe' || item.host.protocol === 'rdp' || item.host.protocol === 'vnc' ? (
+                      {isProbe ? (
                         <button
                           type="button"
                           className="nm-btn nm-btn-sm nm-btn-ghost"

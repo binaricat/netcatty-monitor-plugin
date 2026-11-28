@@ -23,6 +23,9 @@ export type OverviewWidgetKey =
   | 'gpuThermals'
   | 'systemSecurity';
 
+export type SystemLogSource = 'journald' | 'dmesg' | 'syslog' | 'macos' | 'windows';
+export type LogPriorityFilter = 'all' | 'warn' | 'err';
+
 export interface MonitorGpuCard {
   index: number;
   name: string;
@@ -82,12 +85,6 @@ export interface MonitorNetInterface {
   txDrops?: number;
 }
 
-export interface MonitorTopProcess {
-  pid: string;
-  memPercent: number;
-  command: string;
-}
-
 export interface MonitorStats {
   osFamily: MonitorOsFamily;
   cpu: number | null;
@@ -118,7 +115,6 @@ export interface MonitorStats {
   memCached: number | null;
   swapTotal: number | null;
   swapUsed: number | null;
-  topProcesses: MonitorTopProcess[];
   diskPercent: number | null;
   diskUsed: number | null;
   diskTotal: number | null;
@@ -136,6 +132,7 @@ export interface MonitorStats {
   netTxPps?: number;
   netErrorsDelta?: number;
   netDropsDelta?: number;
+  netDropsPerSec?: number;
   tcpRetransmitsPerSec?: number | null;
   fdUsed?: number | null;
   fdMax?: number | null;
@@ -193,6 +190,7 @@ export interface MonitorPanel {
   range: MonitorRangeMinutes;
   sort: 'manual' | 'name' | 'health' | 'cpu' | 'memory';
   compareHostIds?: string[];
+  thresholdOverrides?: Partial<AlertThresholds>;
 }
 
 export interface ProcessRow {
@@ -206,12 +204,15 @@ export interface ProcessRow {
   command: string;
 }
 
+export type ServiceManagerKind = 'systemd' | 'launchd' | 'openrc' | 'bsd' | 'windows';
+
 export interface SystemdServiceRow {
   unit: string;
   loadState: string;
   activeState: string;
   subState: string;
   description: string;
+  manager?: ServiceManagerKind;
 }
 
 export interface ContainerRow {
@@ -222,6 +223,11 @@ export interface ContainerRow {
   state: string;
   status: string;
   ports: string;
+  cpuPercent?: string;
+  memUsage?: string;
+  memPercent?: string;
+  netIo?: string;
+  blockIo?: string;
 }
 
 export interface PortRow {
@@ -242,6 +248,25 @@ export interface SocketSummary {
   timeWait: number;
   closeWait: number;
   other: number;
+  available?: boolean;
+}
+
+export interface ScheduledTaskRow {
+  name: string;
+  schedule: string;
+  nextRun?: string;
+  source: 'systemd' | 'cron';
+}
+
+export interface StorageHealthRow {
+  device: string;
+  status: string;
+}
+
+export interface NetworkInterfaceAddr {
+  name: string;
+  state: string;
+  addresses: string;
 }
 
 export interface SystemAuditSnapshot {
@@ -251,6 +276,42 @@ export interface SystemAuditSnapshot {
   recentLogins: string[];
   failedAuthCount: number | null;
   rebootRequired: boolean;
+  upgradablePackages?: number | null;
+  packageManager?: string | null;
+  scheduledTasks?: ScheduledTaskRow[];
+  storageHealth?: StorageHealthRow[];
+  interfaces?: NetworkInterfaceAddr[];
+}
+
+export interface NetworkDiagnosticResult {
+  kind: 'ping' | 'dns' | 'interfaces';
+  target?: string;
+  output: string;
+  ok: boolean;
+  durationMs: number;
+  at: number;
+}
+
+export type HealthCheckKind = 'http' | 'tcp' | 'process';
+
+export interface HostHealthCheck {
+  id: string;
+  hostId: string;
+  name: string;
+  kind: HealthCheckKind;
+  target: string;
+  port?: number;
+  expectedStatus?: number;
+  enabled: boolean;
+}
+
+export interface HealthCheckResult {
+  checkId: string;
+  ok: boolean;
+  statusText: string;
+  latencyMs: number | null;
+  checkedAt: number;
+  detail?: string;
 }
 
 export type AlertMetric =
@@ -290,6 +351,14 @@ export interface AlertThresholds {
   latencyCriticalMs: number;
   consecutivePolls: number;
   alertOnOffline: boolean;
+}
+
+export interface AlertMuteRule {
+  id: string;
+  hostId?: string | null;
+  metric?: AlertMetric | null;
+  expiresAt: number;
+  label?: string;
 }
 
 export interface AlertEvent {
@@ -334,4 +403,8 @@ export interface HostRuntimeState {
   probe?: MonitorProbeResult | null;
   points: MonitorPoint[];
   lastCommandDurationMs?: number | null;
+  liveSamples?: number;
+  totalSamples?: number;
+  sessionRxBytes?: number;
+  sessionTxBytes?: number;
 }

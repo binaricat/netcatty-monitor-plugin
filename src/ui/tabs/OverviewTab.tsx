@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { PluginMetricChart } from '@netcatty/plugin-sdk/host-react';
 import { buildMonitorDiskListLayout } from '../../domain/disks';
 import {
+  formatBytes,
   formatCompactCount,
   formatDiskGiB,
   formatIops,
@@ -13,6 +14,7 @@ import {
   formatPercent,
   formatUptime,
 } from '../../domain/formatting';
+import { computeSessionUptimePercent } from '../../domain/healthChecks';
 import type { I18nKey, MonitorLocale } from '../../domain/i18n';
 import { ALL_OVERVIEW_WIDGETS } from '../../domain/panels';
 import type {
@@ -31,6 +33,7 @@ export interface OverviewTabProps {
   range: MonitorRangeMinutes;
   thresholds: AlertThresholds;
   visibleWidgets?: readonly OverviewWidgetKey[];
+  now?: number;
   locale: MonitorLocale;
   t: (key: I18nKey) => string;
 }
@@ -49,17 +52,18 @@ export function OverviewTab({
   range,
   thresholds,
   visibleWidgets = ALL_OVERVIEW_WIDGETS,
+  now = Date.now(),
   locale,
   t,
 }: OverviewTabProps) {
   const [showSystemDisks, setShowSystemDisks] = useState(false);
   const stats = state?.stats;
   const points = state?.points ?? [];
-  const now = Date.now();
   const rangeMs = range * 60_000;
   const intervalMs = interval * 1_000;
   const isProbe = state?.mode === 'probe' || host.protocol === 'rdp' || host.protocol === 'vnc';
   const show = (key: OverviewWidgetKey) => visibleWidgets.includes(key);
+  const sessionUptimePct = computeSessionUptimePercent(state?.liveSamples, state?.totalSamples);
 
   const rttSummary = useMemo(() => {
     const values = points
@@ -121,6 +125,7 @@ export function OverviewTab({
             {rttSummary && (
               <div className="nm-panel-card-sub nm-mono">
                 {t('probeRttStats')}: {rttSummary.min} ms / {rttSummary.avg} ms / {rttSummary.max} ms
+                {sessionUptimePct != null ? ` · ${t('metricSessionSla')}: ${sessionUptimePct.toFixed(1)}%` : ''}
               </div>
             )}
           </section>
@@ -138,6 +143,12 @@ export function OverviewTab({
                 <span className="nm-meta-label">{t('metaOs')}</span>
                 <span className="nm-meta-val">{host.os || (probe?.protocol ?? host.protocol ?? 'RDP').toUpperCase()}</span>
               </div>
+              {sessionUptimePct != null && (
+                <div className="nm-meta-item">
+                  <span className="nm-meta-label">{t('metricSessionSla')}</span>
+                  <span className="nm-meta-val nm-mono">{sessionUptimePct.toFixed(2)}%</span>
+                </div>
+              )}
               {host.group && (
                 <div className="nm-meta-item">
                   <span className="nm-meta-label">{t('metaGroup')}</span>
@@ -432,7 +443,7 @@ export function OverviewTab({
                           : undefined,
                     }}
                   >
-                    {stats.netDropsDelta ?? 0} / {stats.netErrorsDelta ?? 0}
+                    {stats.netDropsPerSec != null ? `${stats.netDropsPerSec}/s` : stats.netDropsDelta ?? 0} / {stats.netErrorsDelta ?? 0}
                   </span>
                 </div>
                 <div className="nm-micro-pill">
@@ -625,11 +636,18 @@ export function OverviewTab({
             <section className="nm-panel-card">
               <div className="nm-panel-card-head">
                 <h3 className="nm-panel-card-title">{t('hostMetadata')}</h3>
-                {stats?.activeUsers != null && (
-                  <span className="nm-badge nm-mono">
-                    {t('activeUsersLabel')}: {stats.activeUsers}
-                  </span>
-                )}
+                <div className="nm-toolbar-group">
+                  {sessionUptimePct != null && (
+                    <span className="nm-badge nm-badge-ok nm-mono">
+                      SLA {sessionUptimePct.toFixed(1)}%
+                    </span>
+                  )}
+                  {stats?.activeUsers != null && (
+                    <span className="nm-badge nm-mono">
+                      {t('activeUsersLabel')}: {stats.activeUsers}
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="nm-meta-grid">
                 <div className="nm-meta-item">
@@ -660,6 +678,14 @@ export function OverviewTab({
                   <span className="nm-meta-label">{t('metricLoad')}</span>
                   <span className="nm-meta-val nm-mono">{formatLoadAverage(stats?.loadAverage)}</span>
                 </div>
+                {(state?.sessionRxBytes || state?.sessionTxBytes) ? (
+                  <div className="nm-meta-item">
+                    <span className="nm-meta-label">{t('metricSessionTransfer')}</span>
+                    <span className="nm-meta-val nm-mono">
+                      ↓{formatBytes(state.sessionRxBytes ?? 0)} · ↑{formatBytes(state.sessionTxBytes ?? 0)}
+                    </span>
+                  </div>
+                ) : null}
               </div>
               {stats?.fdUsed != null && stats?.fdMax != null && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

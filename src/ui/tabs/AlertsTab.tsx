@@ -1,39 +1,73 @@
-import React, { useState } from 'react';
-import { DEFAULT_ALERT_THRESHOLDS } from '../../domain/alerts';
+import React, { useEffect, useState } from 'react';
+import { DEFAULT_ALERT_THRESHOLDS, isAlertMuted } from '../../domain/alerts';
 import { formatRelativeAge } from '../../domain/formatting';
 import type { I18nKey, MonitorLocale } from '../../domain/i18n';
-import type { AlertEvent, AlertThresholds } from '../../domain/types';
+import type { AlertEvent, AlertMetric, AlertMuteRule, AlertThresholds } from '../../domain/types';
 
 export interface AlertsTabProps {
   alerts: AlertEvent[];
+  mutes?: readonly AlertMuteRule[];
   thresholds: AlertThresholds;
+  panelName?: string | null;
+  hasPanelOverrides?: boolean;
   hostFilterId?: string | null;
+  now?: number;
   locale: MonitorLocale;
   t: (key: I18nKey) => string;
   onSaveThresholds: (next: AlertThresholds) => void;
+  onSavePanelOverrides?: (next: AlertThresholds | null) => void;
   onAckAlert: (id: string) => void;
-  onAckAll: () => void;
-  onClearResolved: () => void;
+  onAckAll: (hostId?: string | null) => void;
+  onClearResolved: (hostId?: string | null) => void;
+  onMuteAlert?: (options: { hostId?: string | null; metric?: AlertMetric | null; durationMinutes: 15 | 60 | 1440; label?: string }) => void;
+  onRemoveMute?: (muteId: string) => void;
 }
 
 export default function AlertsTab({
   alerts,
+  mutes = [],
   thresholds,
+  panelName,
+  hasPanelOverrides = false,
   hostFilterId,
+  now = Date.now(),
   locale,
   t,
   onSaveThresholds,
+  onSavePanelOverrides,
   onAckAlert,
   onAckAll,
   onClearResolved,
+  onMuteAlert,
+  onRemoveMute,
 }: AlertsTabProps) {
   const [draft, setDraft] = useState<AlertThresholds>(thresholds);
+  const [usePanelScope, setUsePanelScope] = useState<boolean>(hasPanelOverrides);
+
+  // Sync draft when persisted/panel thresholds hydrate or switch
+  useEffect(() => {
+    setDraft(thresholds);
+  }, [thresholds]);
+
+  useEffect(() => {
+    setUsePanelScope(hasPanelOverrides);
+  }, [hasPanelOverrides]);
+
   const visibleAlerts = hostFilterId ? alerts.filter((a) => a.hostId === hostFilterId) : alerts;
+  const activeMutes = mutes.filter((m) => m.expiresAt > now && (!hostFilterId || !m.hostId || m.hostId === hostFilterId));
 
   const setNum = (key: keyof AlertThresholds, raw: string) => {
     const val = Number(raw);
     if (!Number.isFinite(val)) return;
     setDraft((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const handleSave = () => {
+    if (usePanelScope && onSavePanelOverrides) {
+      onSavePanelOverrides(draft);
+    } else {
+      onSaveThresholds(draft);
+    }
   };
 
   return (
@@ -45,52 +79,130 @@ export default function AlertsTab({
             {t('incidentTimeline')} ({visibleAlerts.filter((a) => !a.resolvedAt).length})
           </h3>
           <div className="nm-toolbar-group">
-            <button type="button" className="nm-btn nm-btn-sm" onClick={onAckAll}>
+            <button type="button" className="nm-btn nm-btn-sm" onClick={() => onAckAll(hostFilterId)}>
               {t('acknowledgeAll')}
             </button>
-            <button type="button" className="nm-btn nm-btn-sm" onClick={onClearResolved}>
+            <button type="button" className="nm-btn nm-btn-sm" onClick={() => onClearResolved(hostFilterId)}>
               {t('clearResolved')}
             </button>
           </div>
         </div>
 
+        {activeMutes.length > 0 && (
+          <div className="nm-badges-row" style={{ marginBottom: 4 }}>
+            <span className="nm-micro-label">{t('activeMutes')}:</span>
+            {activeMutes.map((m) => {
+              const minsLeft = Math.max(1, Math.ceil((m.expiresAt - now) / 60_000));
+              return (
+                <span key={m.id} className="nm-badge nm-mono">
+                  {m.label || `${m.hostId ?? 'All'} · ${m.metric ?? 'All'}`} ({minsLeft}m)
+                  {onRemoveMute && (
+                    <button
+                      type="button"
+                      className="nm-btn nm-btn-sm nm-btn-ghost"
+                      style={{ height: 18, padding: '0 4px' }}
+                      onClick={() => onRemoveMute(m.id)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+          </div>
+        )}
+
         {visibleAlerts.length === 0 ? (
           <p className="nm-panel-card-sub">{t('noAlerts')}</p>
         ) : (
           <div className="nm-disk-list">
-            {visibleAlerts.map((ev) => (
-              <div
-                key={ev.id}
-                className={`nm-alert-row ${ev.severity === 'critical' ? 'nm-alert-crit' : 'nm-alert-warn'} ${ev.resolvedAt ? 'nm-alert-resolved' : ''}`}
-              >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span
-                      className={`nm-badge ${
-                        ev.severity === 'critical'
-                          ? 'nm-badge-crit'
-                          : ev.severity === 'info'
-                            ? 'nm-badge-info'
-                            : 'nm-badge-warn'
-                      }`}
-                    >
-                      {ev.severity.toUpperCase()}
-                    </span>
-                    <strong>{ev.message}</strong>
-                    {ev.resolvedAt && <span className="nm-badge nm-badge-ok">RESOLVED</span>}
+            {visibleAlerts.map((ev) => {
+              const muted = isAlertMuted(ev, mutes, now);
+              return (
+                <div
+                  key={ev.id}
+                  className={`nm-alert-row ${ev.severity === 'critical' ? 'nm-alert-crit' : 'nm-alert-warn'} ${ev.resolvedAt || muted ? 'nm-alert-resolved' : ''}`}
+                >
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span
+                        className={`nm-badge ${
+                          ev.severity === 'critical'
+                            ? 'nm-badge-crit'
+                            : ev.severity === 'info'
+                              ? 'nm-badge-info'
+                              : 'nm-badge-warn'
+                        }`}
+                      >
+                        {ev.severity.toUpperCase()}
+                      </span>
+                      <strong>{ev.message}</strong>
+                      {ev.resolvedAt && <span className="nm-badge nm-badge-ok">RESOLVED</span>}
+                      {muted && !ev.resolvedAt && <span className="nm-badge">{t('mutedLabel')}</span>}
+                    </div>
+                    <div className="nm-panel-card-sub nm-mono">
+                      {formatRelativeAge(ev.at, now, locale)}
+                      {ev.threshold != null ? ` · threshold ${ev.threshold}` : ''}
+                    </div>
                   </div>
-                  <div className="nm-panel-card-sub nm-mono">
-                    {formatRelativeAge(ev.at, Date.now(), locale)}
-                    {ev.threshold != null ? ` · threshold ${ev.threshold}` : ''}
-                  </div>
+                  {!ev.resolvedAt && (
+                    <div className="nm-toolbar-group">
+                      {!ev.acknowledged && (
+                        <button type="button" className="nm-btn nm-btn-sm" onClick={() => onAckAlert(ev.id)}>
+                          {t('acknowledge')}
+                        </button>
+                      )}
+                      {onMuteAlert && !muted && (
+                        <>
+                          <button
+                            type="button"
+                            className="nm-btn nm-btn-sm nm-btn-ghost"
+                            onClick={() =>
+                              onMuteAlert({
+                                hostId: ev.hostId,
+                                metric: ev.metric,
+                                durationMinutes: 15,
+                                label: `${ev.hostLabel}:${ev.metric}`,
+                              })
+                            }
+                          >
+                            {t('mute15m')}
+                          </button>
+                          <button
+                            type="button"
+                            className="nm-btn nm-btn-sm nm-btn-ghost"
+                            onClick={() =>
+                              onMuteAlert({
+                                hostId: ev.hostId,
+                                metric: ev.metric,
+                                durationMinutes: 60,
+                                label: `${ev.hostLabel}:${ev.metric}`,
+                              })
+                            }
+                          >
+                            {t('mute1h')}
+                          </button>
+                          <button
+                            type="button"
+                            className="nm-btn nm-btn-sm nm-btn-ghost"
+                            onClick={() =>
+                              onMuteAlert({
+                                hostId: ev.hostId,
+                                metric: ev.metric,
+                                durationMinutes: 1440,
+                                label: `${ev.hostLabel}:${ev.metric}`,
+                              })
+                            }
+                          >
+                            {t('mute24h')}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
-                {!ev.acknowledged && !ev.resolvedAt && (
-                  <button type="button" className="nm-btn nm-btn-sm" onClick={() => onAckAlert(ev.id)}>
-                    {t('acknowledge')}
-                  </button>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -98,19 +210,53 @@ export default function AlertsTab({
       {/* Threshold & Hysteresis Configuration */}
       <section className="nm-panel-card">
         <div className="nm-panel-card-head">
-          <h3 className="nm-panel-card-title">{t('alertRulesTitle')}</h3>
+          <div>
+            <h3 className="nm-panel-card-title">{t('alertRulesTitle')}</h3>
+            {panelName && onSavePanelOverrides && (
+              <label className="nm-checkbox-row" style={{ marginTop: 4 }}>
+                <input
+                  type="checkbox"
+                  checked={usePanelScope}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setUsePanelScope(checked);
+                    if (!checked) onSavePanelOverrides(null);
+                  }}
+                />
+                <span>
+                  {t('panelOverrideEnable')} ({panelName})
+                </span>
+              </label>
+            )}
+          </div>
           <div className="nm-toolbar-group">
+            {usePanelScope && onSavePanelOverrides && (
+              <button
+                type="button"
+                className="nm-btn nm-btn-sm"
+                onClick={() => {
+                  setUsePanelScope(false);
+                  onSavePanelOverrides(null);
+                }}
+              >
+                {t('panelOverrideReset')}
+              </button>
+            )}
             <button
               type="button"
               className="nm-btn nm-btn-sm"
               onClick={() => {
                 setDraft({ ...DEFAULT_ALERT_THRESHOLDS });
-                onSaveThresholds({ ...DEFAULT_ALERT_THRESHOLDS });
+                if (usePanelScope && onSavePanelOverrides) {
+                  onSavePanelOverrides({ ...DEFAULT_ALERT_THRESHOLDS });
+                } else {
+                  onSaveThresholds({ ...DEFAULT_ALERT_THRESHOLDS });
+                }
               }}
             >
               {t('resetDefaults')}
             </button>
-            <button type="button" className="nm-btn nm-btn-sm nm-btn-primary" onClick={() => onSaveThresholds(draft)}>
+            <button type="button" className="nm-btn nm-btn-sm nm-btn-primary" onClick={handleSave}>
               {t('saveThresholds')}
             </button>
           </div>
@@ -155,6 +301,20 @@ export default function AlertsTab({
               <label className="nm-field-label">
                 <span>{t('thresholdCrit')}</span>
                 <input type="number" className="nm-input" min={10} max={100} value={draft.memoryCritical} onChange={(e) => setNum('memoryCritical', e.target.value)} />
+              </label>
+            </div>
+          </div>
+
+          <div className="nm-threshold-item">
+            <strong>{t('metricSwap')} (%)</strong>
+            <div className="nm-threshold-inputs">
+              <label className="nm-field-label">
+                <span>{t('thresholdWarn')}</span>
+                <input type="number" className="nm-input" min={10} max={100} value={draft.swapWarning} onChange={(e) => setNum('swapWarning', e.target.value)} />
+              </label>
+              <label className="nm-field-label">
+                <span>{t('thresholdCrit')}</span>
+                <input type="number" className="nm-input" min={10} max={100} value={draft.swapCritical} onChange={(e) => setNum('swapCritical', e.target.value)} />
               </label>
             </div>
           </div>

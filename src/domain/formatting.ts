@@ -97,6 +97,13 @@ export function formatIops(readIops: number | null | undefined, writeIops: numbe
   return `${formatCompactCount(r)}/${formatCompactCount(w)} IOPS`;
 }
 
+export function escapeMarkdownCell(value: string | null | undefined): string {
+  return String(value ?? '--')
+    .replace(/\|/g, '\\|')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+}
+
 export function formatMarkdownDiagnostics(input: {
   title: string;
   generatedAt: string;
@@ -124,8 +131,9 @@ export function formatMarkdownDiagnostics(input: {
     `| --- | --- | --- | --- | --- | --- | --- | --- |`,
   ];
   for (const h of input.hosts) {
+    const hostCell = escapeMarkdownCell(`${h.label}${h.hostname ? ` (${h.hostname})` : ''}`);
     lines.push(
-      `| ${h.label}${h.hostname ? ` (${h.hostname})` : ''} | ${h.status} | ${formatPercent(h.cpu, 1)} | ${formatPercent(h.memPercent, 1)} | ${formatPercent(h.diskPercent, 0)} | ${h.load ?? '--'} | ${h.latency ?? '--'} | ${h.os ?? '--'} |`,
+      `| ${hostCell} | ${escapeMarkdownCell(h.status)} | ${formatPercent(h.cpu, 1)} | ${formatPercent(h.memPercent, 1)} | ${formatPercent(h.diskPercent, 0)} | ${escapeMarkdownCell(h.load ?? '--')} | ${escapeMarkdownCell(h.latency ?? '--')} | ${escapeMarkdownCell(h.os ?? '--')} |`,
     );
   }
   lines.push(``, `## Active Alerts (${input.activeAlerts.length})`, ``);
@@ -133,7 +141,84 @@ export function formatMarkdownDiagnostics(input: {
     lines.push(`- None (all monitored hosts healthy)`);
   } else {
     for (const a of input.activeAlerts) {
-      lines.push(`- **[${a.severity.toUpperCase()}]** ${a.message}`);
+      lines.push(`- **[${escapeMarkdownCell(a.severity.toUpperCase())}]** ${escapeMarkdownCell(a.message)}`);
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+export function formatFullHostDiagnosticMarkdown(input: {
+  label: string;
+  hostname?: string;
+  osName?: string;
+  kernel?: string;
+  generatedAt: string;
+  uptime?: string;
+  sessionUptimePct?: number | null;
+  cpu?: number | null;
+  memPercent?: number | null;
+  diskPercent?: number | null;
+  load?: string;
+  latency?: string;
+  ports?: Array<{ protocol: string; localAddress: string; port: number | null; process: string }>;
+  failedUnits?: string[];
+  auditSummary?: {
+    fdUsed?: number | null;
+    fdMax?: number | null;
+    failedAuthCount?: number | null;
+    rebootRequired?: boolean;
+    upgradablePackages?: number | null;
+    packageManager?: string | null;
+  };
+  diagnostics?: Array<{ kind: string; target?: string; ok: boolean; output: string }>;
+}): string {
+  const lines: string[] = [
+    `# Host Diagnostic Report — ${input.label}`,
+    ``,
+    `- Generated: ${input.generatedAt}`,
+    `- Hostname: ${input.hostname ?? '--'}`,
+    `- OS / Kernel: ${input.osName ?? '--'} (${input.kernel ?? '--'})`,
+    `- Uptime: ${input.uptime ?? '--'}${input.sessionUptimePct != null ? ` · Session Availability: ${input.sessionUptimePct.toFixed(1)}%` : ''}`,
+    `- CPU: ${formatPercent(input.cpu, 1)} · Memory: ${formatPercent(input.memPercent, 1)} · Disk: ${formatPercent(input.diskPercent, 0)} · Load: ${input.load ?? '--'} · Latency: ${input.latency ?? '--'}`,
+  ];
+  if (input.auditSummary) {
+    const a = input.auditSummary;
+    lines.push(
+      ``,
+      `## System & Security Audit`,
+      `- Open FDs: ${a.fdUsed != null && a.fdMax != null ? `${a.fdUsed} / ${a.fdMax}` : '--'}`,
+      `- Failed SSH Auth (24h): ${a.failedAuthCount ?? '--'}`,
+      `- Reboot Required: ${a.rebootRequired ? 'Yes' : 'No'}`,
+      `- Upgradable Packages: ${a.upgradablePackages != null ? `${a.upgradablePackages}${a.packageManager ? ` (${a.packageManager})` : ''}` : '--'}`,
+    );
+  }
+  if (input.failedUnits && input.failedUnits.length > 0) {
+    lines.push(``, `## Failed Services (${input.failedUnits.length})`, ...input.failedUnits.map((u) => `- ${u}`));
+  }
+  if (input.ports && input.ports.length > 0) {
+    lines.push(
+      ``,
+      `## Listening Ports (${input.ports.length})`,
+      `| Protocol | Address | Port | Process |`,
+      `| --- | --- | --- | --- |`,
+      ...input.ports
+        .slice(0, 40)
+        .map(
+          (p) =>
+            `| ${escapeMarkdownCell(p.protocol)} | ${escapeMarkdownCell(p.localAddress)} | ${p.port ?? '*'} | ${escapeMarkdownCell(p.process || '--')} |`,
+        ),
+    );
+  }
+  if (input.diagnostics && input.diagnostics.length > 0) {
+    lines.push(``, `## Network Diagnostics`);
+    for (const d of input.diagnostics) {
+      lines.push(
+        ``,
+        `### ${d.kind.toUpperCase()}${d.target ? ` (${d.target})` : ''} — ${d.ok ? 'OK' : 'FAILED'}`,
+        '```text',
+        d.output.trim() || '(no output)',
+        '```',
+      );
     }
   }
   return `${lines.join('\n')}\n`;

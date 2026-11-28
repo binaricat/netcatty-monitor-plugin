@@ -1,13 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { PluginDataGrid, type PluginDataGridColumn } from '@netcatty/plugin-sdk/host-react';
+import {
+  PluginCodeEditor,
+  PluginDataGrid,
+  type PluginDataGridColumn,
+  type PluginDataGridSort,
+} from '@netcatty/plugin-sdk/host-react';
 import type { SafeContainerAction, SafeServiceAction } from '../../domain/collectors';
 import type { I18nKey } from '../../domain/i18n';
-import type { ContainerRow, MonitorHostRef, SystemdServiceRow } from '../../domain/types';
+import type {
+  ContainerRow,
+  LogPriorityFilter,
+  MonitorHostRef,
+  MonitorOsFamily,
+  SystemdServiceRow,
+  SystemLogSource,
+} from '../../domain/types';
 import type { MonitorHostBridge } from '../../services/hostBridge';
 import type { MonitorEngine } from '../../services/monitorEngine';
 
 export interface ServicesTabProps {
   host: MonitorHostRef;
+  osFamily?: MonitorOsFamily;
   engine: MonitorEngine;
   bridge: MonitorHostBridge;
   t: (key: I18nKey) => string;
@@ -17,7 +30,12 @@ type PendingOp =
   | { kind: 'service'; unit: string; action: SafeServiceAction }
   | { kind: 'container'; runtime: 'docker' | 'podman'; id: string; name: string; action: SafeContainerAction };
 
-export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProps) {
+type LogTarget =
+  | { kind: 'service'; unit: string }
+  | { kind: 'container'; runtime: 'docker' | 'podman'; id: string; name: string }
+  | { kind: 'system'; source: SystemLogSource };
+
+export default function ServicesTab({ host, osFamily, engine, bridge, t }: ServicesTabProps) {
   const [services, setServices] = useState<SystemdServiceRow[]>([]);
   const [containers, setContainers] = useState<ContainerRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -26,12 +44,27 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
   const [subMode, setSubMode] = useState<'services' | 'containers'>('services');
   const [stateFilter, setStateFilter] = useState<'all' | 'active' | 'failed'>('all');
   const [query, setQuery] = useState('');
-  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
-  const [logTitle, setLogTitle] = useState<string | null>(null);
+  const [serviceSort, setServiceSort] = useState<PluginDataGridSort | null>({ column: 'unit', direction: 'asc' });
+  const [containerSort, setContainerSort] = useState<PluginDataGridSort | null>({ column: 'name', direction: 'asc' });
+  const [selectedUnit, setSelectedUnit] = useState<string | null>(null);
+  const [selectedContainerKey, setSelectedContainerKey] = useState<string | null>(null);
+
+  const [logTarget, setLogTarget] = useState<LogTarget | null>(null);
+  const [logLines, setLogLines] = useState<50 | 120 | 500>(120);
+  const [logPriority, setLogPriority] = useState<LogPriorityFilter>('warn');
+  const [logKeyword, setLogKeyword] = useState('');
   const [logText, setLogText] = useState('');
   const [logLoading, setLogLoading] = useState(false);
+
   const [pendingOp, setPendingOp] = useState<PendingOp | null>(null);
   const [opBusy, setOpBusy] = useState(false);
+
+  const flashNotice = useCallback((msg: string) => {
+    setNotice(msg);
+    setTimeout(() => {
+      setNotice((curr) => (curr === msg ? null : curr));
+    }, 2_600);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -53,17 +86,31 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
 
   const filteredServices = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return services.filter((s) => {
+    const list = services.filter((s) => {
       if (stateFilter === 'active' && s.activeState !== 'active') return false;
       if (stateFilter === 'failed' && s.activeState !== 'failed') return false;
       if (!q) return true;
       return s.unit.toLowerCase().includes(q) || s.description.toLowerCase().includes(q);
     });
-  }, [services, stateFilter, query]);
+    if (serviceSort) {
+      const dir = serviceSort.direction === 'asc' ? 1 : -1;
+      list.sort((a, b) => {
+        switch (serviceSort.column) {
+          case 'active': return a.activeState.localeCompare(b.activeState) * dir;
+          case 'sub': return a.subState.localeCompare(b.subState) * dir;
+          case 'load': return a.loadState.localeCompare(b.loadState) * dir;
+          case 'manager': return (a.manager ?? 'systemd').localeCompare(b.manager ?? 'systemd') * dir;
+          case 'description': return a.description.localeCompare(b.description) * dir;
+          default: return a.unit.localeCompare(b.unit) * dir;
+        }
+      });
+    }
+    return list;
+  }, [services, stateFilter, query, serviceSort]);
 
   const filteredContainers = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return containers.filter((c) => {
+    const list = containers.filter((c) => {
       if (stateFilter === 'active' && c.state !== 'running') return false;
       if (stateFilter === 'failed' && c.state === 'running') return false;
       if (!q) return true;
@@ -73,49 +120,84 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
         c.id.toLowerCase().includes(q)
       );
     });
-  }, [containers, stateFilter, query]);
+    if (containerSort) {
+      const dir = containerSort.direction === 'asc' ? 1 : -1;
+      list.sort((a, b) => {
+        switch (containerSort.column) {
+          case 'runtime': return a.runtime.localeCompare(b.runtime) * dir;
+          case 'state': return a.state.localeCompare(b.state) * dir;
+          case 'cpu': {
+            const av = Number.parseFloat(a.cpuPercent ?? '-1');
+            const bv = Number.parseFloat(b.cpuPercent ?? '-1');
+            return ((Number.isFinite(av) ? av : -1) - (Number.isFinite(bv) ? bv : -1)) * dir;
+          }
+          case 'mem': {
+            const av = Number.parseFloat(a.memPercent ?? '-1');
+            const bv = Number.parseFloat(b.memPercent ?? '-1');
+            return ((Number.isFinite(av) ? av : -1) - (Number.isFinite(bv) ? bv : -1)) * dir;
+          }
+          case 'status': return a.status.localeCompare(b.status) * dir;
+          case 'image': return a.image.localeCompare(b.image) * dir;
+          default: return a.name.localeCompare(b.name) * dir;
+        }
+      });
+    }
+    return list;
+  }, [containers, stateFilter, query, containerSort]);
 
   const serviceColumns = useMemo<PluginDataGridColumn[]>(
     () => [
-      { name: 'unit', type: 'text', width: 230, sortable: true },
-      { name: 'active', type: 'text', width: 95, sortable: true },
-      { name: 'sub', type: 'text', width: 95 },
-      { name: 'load', type: 'text', width: 88 },
-      { name: 'description', type: 'text', width: 340 },
+      { name: 'unit', type: 'text', width: 220, sortable: true },
+      { name: 'manager', type: 'text', width: 84, sortable: true },
+      { name: 'active', type: 'text', width: 92, sortable: true },
+      { name: 'sub', type: 'text', width: 92, sortable: true },
+      { name: 'load', type: 'text', width: 84, sortable: true },
+      { name: 'description', type: 'text', width: 320, sortable: true },
     ],
     [],
   );
 
   const containerColumns = useMemo<PluginDataGridColumn[]>(
     () => [
-      { name: 'runtime', type: 'text', width: 82 },
-      { name: 'name', type: 'text', width: 175, sortable: true },
-      { name: 'state', type: 'text', width: 95, sortable: true },
-      { name: 'status', type: 'text', width: 165 },
-      { name: 'image', type: 'text', width: 220 },
-      { name: 'ports', type: 'text', width: 180 },
+      { name: 'runtime', type: 'text', width: 76, sortable: true },
+      { name: 'name', type: 'text', width: 160, sortable: true },
+      { name: 'state', type: 'text', width: 88, sortable: true },
+      { name: 'cpu', type: 'text', width: 76, sortable: true },
+      { name: 'mem', type: 'text', width: 145, sortable: true },
+      { name: 'netIo', type: 'text', width: 135 },
+      { name: 'blockIo', type: 'text', width: 125 },
+      { name: 'status', type: 'text', width: 140, sortable: true },
+      { name: 'image', type: 'text', width: 185, sortable: true },
+      { name: 'ports', type: 'text', width: 160 },
     ],
     [],
   );
 
-  const openLogs = async (
-    target: { kind: 'service'; unit: string } | { kind: 'container'; runtime: 'docker' | 'podman'; id: string; name: string },
-  ) => {
-    setLogLoading(true);
-    setLogTitle(target.kind === 'service' ? target.unit : `${target.runtime}:${target.name}`);
-    setLogText(t('logsLoading'));
-    try {
-      const out =
-        target.kind === 'service'
-          ? await engine.fetchServiceLogs(host, target.unit, 120)
-          : await engine.fetchContainerLogs(host, target.runtime, target.id, 120);
-      setLogText(out);
-    } catch (err) {
-      setLogText(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLogLoading(false);
-    }
-  };
+  const defaultSystemLogSource: SystemLogSource =
+    osFamily === 'macos' ? 'macos' : osFamily === 'windows' ? 'windows' : 'journald';
+
+  const fetchLogsForTarget = useCallback(
+    async (target: LogTarget, lines: 50 | 120 | 500, priority: LogPriorityFilter) => {
+      setLogTarget(target);
+      setLogPriority(priority);
+      setLogLoading(true);
+      setLogText(t('logsLoading'));
+      try {
+        const out =
+          target.kind === 'service'
+            ? await engine.fetchServiceLogs(host, target.unit, lines, priority)
+            : target.kind === 'container'
+              ? await engine.fetchContainerLogs(host, target.runtime, target.id, lines)
+              : await engine.fetchSystemLogs(host, target.source, lines, priority);
+        setLogText(out);
+      } catch (err) {
+        setLogText(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLogLoading(false);
+      }
+    },
+    [engine, host, t],
+  );
 
   const executeOp = async (op: PendingOp) => {
     setOpBusy(true);
@@ -126,7 +208,7 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
         op.kind === 'service'
           ? await engine.runServiceAction(host, op.unit, op.action)
           : await engine.runContainerAction(host, op.runtime, op.id, op.action);
-      setNotice(msg);
+      flashNotice(msg);
       setPendingOp(null);
       await load();
     } catch (err) {
@@ -148,13 +230,57 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
     if (hostConfirmed === true) {
       await executeOp(op);
     } else if (hostConfirmed === null) {
-      // Fallback to inline modal when host ui.confirm is not available
       setPendingOp(op);
     }
   };
 
-  const selectedService = subMode === 'services' && selectedIdx != null ? filteredServices[selectedIdx] ?? null : null;
-  const selectedContainer = subMode === 'containers' && selectedIdx != null ? filteredContainers[selectedIdx] ?? null : null;
+  const selectedService = useMemo(
+    () => (subMode === 'services' && selectedUnit ? filteredServices.find((s) => s.unit === selectedUnit) ?? null : null),
+    [subMode, selectedUnit, filteredServices],
+  );
+  const selectedContainer = useMemo(
+    () =>
+      subMode === 'containers' && selectedContainerKey
+        ? filteredContainers.find((c) => `${c.runtime}:${c.id}` === selectedContainerKey) ?? null
+        : null,
+    [subMode, selectedContainerKey, filteredContainers],
+  );
+
+  const selectedServiceIndices = useMemo(() => {
+    if (!selectedUnit) return [];
+    const idx = filteredServices.findIndex((s) => s.unit === selectedUnit);
+    return idx >= 0 ? [idx] : [];
+  }, [filteredServices, selectedUnit]);
+
+  const selectedContainerIndices = useMemo(() => {
+    if (!selectedContainerKey) return [];
+    const idx = filteredContainers.findIndex((c) => `${c.runtime}:${c.id}` === selectedContainerKey);
+    return idx >= 0 ? [idx] : [];
+  }, [filteredContainers, selectedContainerKey]);
+
+  const displayedLogText = useMemo(() => {
+    const kw = logKeyword.trim().toLowerCase();
+    if (!kw || logLoading) return logText;
+    const matched = logText
+      .split(/\r?\n/)
+      .filter((line) => line.toLowerCase().includes(kw));
+    return matched.length > 0 ? matched.join('\n') : `(no lines matching "${logKeyword.trim()}")`;
+  }, [logText, logKeyword, logLoading]);
+
+  const logTitle = useMemo(() => {
+    if (!logTarget) return null;
+    if (logTarget.kind === 'service') return logTarget.unit;
+    if (logTarget.kind === 'container') return `${logTarget.runtime}:${logTarget.name}`;
+    return `${t('systemLogsTitle')} (${logTarget.source})`;
+  }, [logTarget, t]);
+
+  const handleCopyLogs = async () => {
+    if (!logTitle) return;
+    const ok = await bridge.copyText(displayedLogText, `Copy Logs (${logTitle})`);
+    flashNotice(ok ? t('copied') : t('copyFailed'));
+  };
+
+  const isSystemdService = !selectedService?.manager || selectedService.manager === 'systemd';
 
   return (
     <div className="nm-content-flush">
@@ -164,20 +290,14 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
             <button
               type="button"
               className={`nm-seg-btn ${subMode === 'services' ? 'nm-seg-btn-active' : ''}`}
-              onClick={() => {
-                setSubMode('services');
-                setSelectedIdx(null);
-              }}
+              onClick={() => setSubMode('services')}
             >
               {t('servicesTitle')} ({services.length})
             </button>
             <button
               type="button"
               className={`nm-seg-btn ${subMode === 'containers' ? 'nm-seg-btn-active' : ''}`}
-              onClick={() => {
-                setSubMode('containers');
-                setSelectedIdx(null);
-              }}
+              onClick={() => setSubMode('containers')}
             >
               {t('containersTitle')} ({containers.length})
             </button>
@@ -199,9 +319,18 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
             <option value="failed">{t('failedOnly')}</option>
           </select>
         </div>
-        <button type="button" className="nm-btn" onClick={() => void load()} disabled={loading}>
-          {t('refreshNow')}
-        </button>
+        <div className="nm-toolbar-group">
+          <button
+            type="button"
+            className="nm-btn"
+            onClick={() => void fetchLogsForTarget({ kind: 'system', source: defaultSystemLogSource }, logLines, 'warn')}
+          >
+            {t('systemLogsTitle')}
+          </button>
+          <button type="button" className="nm-btn" onClick={() => void load()} disabled={loading}>
+            {t('refreshNow')}
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -219,47 +348,52 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
         <div className="nm-action-bar">
           <span className="nm-mono">
             <strong>{selectedService.unit}</strong> · {selectedService.activeState}/{selectedService.subState}
+            {selectedService.manager ? ` (${selectedService.manager})` : ''}
           </span>
           <div className="nm-toolbar-group">
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm"
-              disabled={opBusy}
-              onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'start' })}
-            >
-              {t('actionStart')}
-            </button>
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm"
-              disabled={opBusy}
-              onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'restart' })}
-            >
-              {t('actionRestart')}
-            </button>
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm"
-              disabled={opBusy}
-              onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'reload' })}
-            >
-              {t('actionReload')}
-            </button>
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm nm-btn-danger"
-              disabled={opBusy}
-              onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'stop' })}
-            >
-              {t('actionStop')}
-            </button>
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm nm-btn-primary"
-              onClick={() => void openLogs({ kind: 'service', unit: selectedService.unit })}
-            >
-              {t('viewLogs')} (journalctl)
-            </button>
+            {isSystemdService && (
+              <>
+                <button
+                  type="button"
+                  className="nm-btn nm-btn-sm"
+                  disabled={opBusy}
+                  onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'start' })}
+                >
+                  {t('actionStart')}
+                </button>
+                <button
+                  type="button"
+                  className="nm-btn nm-btn-sm"
+                  disabled={opBusy}
+                  onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'restart' })}
+                >
+                  {t('actionRestart')}
+                </button>
+                <button
+                  type="button"
+                  className="nm-btn nm-btn-sm"
+                  disabled={opBusy}
+                  onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'reload' })}
+                >
+                  {t('actionReload')}
+                </button>
+                <button
+                  type="button"
+                  className="nm-btn nm-btn-sm nm-btn-danger"
+                  disabled={opBusy}
+                  onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'stop' })}
+                >
+                  {t('actionStop')}
+                </button>
+                <button
+                  type="button"
+                  className="nm-btn nm-btn-sm nm-btn-primary"
+                  onClick={() => void fetchLogsForTarget({ kind: 'service', unit: selectedService.unit }, logLines, 'all')}
+                >
+                  {t('viewLogs')} (journalctl)
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -268,6 +402,8 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
         <div className="nm-action-bar">
           <span className="nm-mono">
             <strong>{selectedContainer.name}</strong> ({selectedContainer.id}) · {selectedContainer.state}
+            {selectedContainer.cpuPercent ? ` · CPU ${selectedContainer.cpuPercent}` : ''}
+            {selectedContainer.memUsage ? ` · MEM ${selectedContainer.memUsage}` : ''}
           </span>
           <div className="nm-toolbar-group">
             <button
@@ -322,12 +458,16 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
               type="button"
               className="nm-btn nm-btn-sm nm-btn-primary"
               onClick={() =>
-                void openLogs({
-                  kind: 'container',
-                  runtime: selectedContainer.runtime,
-                  id: selectedContainer.id,
-                  name: selectedContainer.name,
-                })
+                void fetchLogsForTarget(
+                  {
+                    kind: 'container',
+                    runtime: selectedContainer.runtime,
+                    id: selectedContainer.id,
+                    name: selectedContainer.name,
+                  },
+                  logLines,
+                  logPriority,
+                )
               }
             >
               {t('viewLogs')} ({selectedContainer.runtime} logs)
@@ -342,18 +482,28 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
             columns={serviceColumns}
             rows={filteredServices.map((s) => ({
               unit: s.unit,
+              manager: s.manager ?? 'systemd',
               active: s.activeState,
               sub: s.subState,
               load: s.loadState,
               description: s.description,
             }))}
+            rowKeyField="unit"
+            selectedRowIndices={selectedServiceIndices}
+            sort={serviceSort}
+            onSortChange={setServiceSort}
             loading={loading && services.length === 0}
-            onCellSelect={({ rowIndex }) => setSelectedIdx(rowIndex)}
+            onCellSelect={({ rowIndex }) => {
+              const svc = filteredServices[rowIndex];
+              setSelectedUnit(svc ? svc.unit : null);
+            }}
             onCellDoubleClick={({ rowIndex }) => {
               const svc = filteredServices[rowIndex];
-              if (svc) void openLogs({ kind: 'service', unit: svc.unit });
+              if (svc && (!svc.manager || svc.manager === 'systemd')) {
+                void fetchLogsForTarget({ kind: 'service', unit: svc.unit }, logLines, 'all');
+              }
             }}
-            emptyMessage={t('noServices')}
+            emptyMessage={error ? error : t('noServices')}
           />
         ) : (
           <PluginDataGrid
@@ -362,42 +512,134 @@ export default function ServicesTab({ host, engine, bridge, t }: ServicesTabProp
               runtime: c.runtime,
               name: c.name,
               state: c.state,
+              cpu: c.cpuPercent || '--',
+              mem: c.memUsage ? `${c.memUsage}${c.memPercent ? ` (${c.memPercent})` : ''}` : '--',
+              netIo: c.netIo || '--',
+              blockIo: c.blockIo || '--',
               status: c.status,
               image: c.image,
               ports: c.ports || '--',
             }))}
+            selectedRowIndices={selectedContainerIndices}
+            sort={containerSort}
+            onSortChange={setContainerSort}
             loading={loading && containers.length === 0}
-            onCellSelect={({ rowIndex }) => setSelectedIdx(rowIndex)}
+            onCellSelect={({ rowIndex }) => {
+              const ctr = filteredContainers[rowIndex];
+              setSelectedContainerKey(ctr ? `${ctr.runtime}:${ctr.id}` : null);
+            }}
             onCellDoubleClick={({ rowIndex }) => {
               const ctr = filteredContainers[rowIndex];
               if (ctr) {
-                void openLogs({ kind: 'container', runtime: ctr.runtime, id: ctr.id, name: ctr.name });
+                void fetchLogsForTarget(
+                  { kind: 'container', runtime: ctr.runtime, id: ctr.id, name: ctr.name },
+                  logLines,
+                  logPriority,
+                );
               }
             }}
-            emptyMessage={t('noContainers')}
+            emptyMessage={error ? error : t('noContainers')}
           />
         )}
       </div>
 
-      {logTitle && (
-        <div className="nm-log-panel">
+      {logTarget && logTitle && (
+        <div className="nm-log-panel nm-log-panel-editor">
           <div className="nm-log-head">
-            <span className="nm-mono">{logTitle}</span>
+            <div className="nm-toolbar-group">
+              <span className="nm-mono">{logTitle}</span>
+              {logTarget.kind === 'system' && (
+                <div className="nm-segmented">
+                  {(['journald', 'dmesg', 'syslog', 'macos'] as const).map((src) => (
+                    <button
+                      key={src}
+                      type="button"
+                      className={`nm-seg-btn ${logTarget.source === src ? 'nm-seg-btn-active' : ''}`}
+                      onClick={() => void fetchLogsForTarget({ kind: 'system', source: src }, logLines, logPriority)}
+                    >
+                      {t(
+                        src === 'journald'
+                          ? 'logSourceJournald'
+                          : src === 'dmesg'
+                            ? 'logSourceDmesg'
+                            : src === 'syslog'
+                              ? 'logSourceSyslog'
+                              : 'logSourceMacos',
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(logTarget.kind === 'service' || (logTarget.kind === 'system' && (logTarget.source === 'journald' || logTarget.source === 'macos'))) && (
+                <select
+                  className="nm-select"
+                  value={logPriority}
+                  onChange={(e) => {
+                    const nextPrio = e.target.value as LogPriorityFilter;
+                    setLogPriority(nextPrio);
+                    void fetchLogsForTarget(logTarget, logLines, nextPrio);
+                  }}
+                >
+                  <option value="all">{t('logPriorityAll')}</option>
+                  <option value="warn">{t('logPriorityWarn')}</option>
+                  <option value="err">{t('logPriorityErr')}</option>
+                </select>
+              )}
+              <select
+                className="nm-select"
+                value={String(logLines)}
+                onChange={(e) => {
+                  const nextLines = Number(e.target.value) as 50 | 120 | 500;
+                  setLogLines(nextLines);
+                  void fetchLogsForTarget(logTarget, nextLines, logPriority);
+                }}
+              >
+                <option value="50">50 lines</option>
+                <option value="120">120 lines</option>
+                <option value="500">500 lines</option>
+              </select>
+              <input
+                type="search"
+                className="nm-input"
+                style={{ width: 170 }}
+                placeholder={t('logFilterPlaceholder')}
+                value={logKeyword}
+                onChange={(e) => setLogKeyword(e.target.value)}
+              />
+            </div>
             <div className="nm-toolbar-group">
               <button
                 type="button"
                 className="nm-btn nm-btn-sm"
                 disabled={logLoading}
-                onClick={() => void bridge.copyText(logText, `Copy Logs (${logTitle})`)}
+                onClick={() => void fetchLogsForTarget(logTarget, logLines, logPriority)}
               >
-                {t('copyCommand')}
+                {t('refreshNow')}
               </button>
-              <button type="button" className="nm-btn nm-btn-sm" onClick={() => setLogTitle(null)}>
+              <button
+                type="button"
+                className="nm-btn nm-btn-sm"
+                disabled={logLoading}
+                onClick={() => void handleCopyLogs()}
+              >
+                {t('copyLogs')}
+              </button>
+              <button type="button" className="nm-btn nm-btn-sm" onClick={() => setLogTarget(null)}>
                 {t('closeLogs')}
               </button>
             </div>
           </div>
-          <pre className="nm-log-pre nm-mono">{logText}</pre>
+          <div className="nm-log-editor-wrap">
+            <PluginCodeEditor
+              value={displayedLogText}
+              language="plaintext"
+              readOnly
+              lineNumbers="on"
+              wordWrap="on"
+              minimap={false}
+              height={220}
+            />
+          </div>
         </div>
       )}
 

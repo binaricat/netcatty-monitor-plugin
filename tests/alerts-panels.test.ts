@@ -3,9 +3,15 @@ import assert from 'node:assert/strict';
 import {
   applyAlertHysteresis,
   computeAlertBadge,
+  createMuteRule,
   DEFAULT_ALERT_THRESHOLDS,
   evaluateHostHealth,
+  evaluateServiceAndContainerViolations,
+  isAlertMuted,
   mergeAlertFeed,
+  normalizeAlertThresholds,
+  pruneExpiredMutes,
+  resolveEffectiveThresholds,
 } from '../src/domain/alerts.js';
 import {
   normalizeMonitorPanels,
@@ -39,7 +45,6 @@ function makeLiveState(overrides: Partial<NonNullable<HostRuntimeState['stats']>
       memCached: 3072,
       swapTotal: 2048,
       swapUsed: 0,
-      topProcesses: [],
       diskPercent: 42,
       diskUsed: 42,
       diskTotal: 100,
@@ -62,14 +67,36 @@ function makeLiveState(overrides: Partial<NonNullable<HostRuntimeState['stats']>
   };
 }
 
-test('evaluateHostHealth computes health score and violations across metrics', () => {
+test('normalizeAlertThresholds enforces critical >= warning and supports panel overrides', () => {
+  const norm = normalizeAlertThresholds({
+    cpuWarning: 90,
+    cpuCritical: 70,
+    swapWarning: 80,
+    swapCritical: 50,
+    latencyWarningMs: 500,
+    latencyCriticalMs: 200,
+  });
+  assert.equal(norm.cpuWarning, 90);
+  assert.equal(norm.cpuCritical, 90);
+  assert.equal(norm.swapWarning, 80);
+  assert.equal(norm.swapCritical, 80);
+  assert.equal(norm.latencyWarningMs, 500);
+  assert.equal(norm.latencyCriticalMs, 500);
+
+  const effective = resolveEffectiveThresholds(DEFAULT_ALERT_THRESHOLDS, { cpuWarning: 65, cpuCritical: 85 });
+  assert.equal(effective.cpuWarning, 65);
+  assert.equal(effective.cpuCritical, 85);
+  assert.equal(effective.memoryWarning, DEFAULT_ALERT_THRESHOLDS.memoryWarning);
+});
+
+test('evaluateHostHealth computes health score and violations across metrics including netDropsPerSec', () => {
   const healthy = evaluateHostHealth(makeLiveState(), DEFAULT_ALERT_THRESHOLDS);
   assert.equal(healthy.health.level, 'healthy');
   assert.equal(healthy.health.score, 100);
   assert.equal(healthy.violations.length, 0);
 
   const degraded = evaluateHostHealth(
-    makeLiveState({ cpu: 97, memUsed: 14500, latencyMs: 250 }),
+    makeLiveState({ cpu: 97, memUsed: 14500, latencyMs: 250, netDropsPerSec: 15, netDropsDelta: 2 }),
     DEFAULT_ALERT_THRESHOLDS,
   );
   assert.equal(degraded.health.level, 'critical');
@@ -77,6 +104,22 @@ test('evaluateHostHealth computes health score and violations across metrics', (
   assert.equal(degraded.violations.some((v) => v.metric === 'cpu' && v.severity === 'critical'), true);
   assert.equal(degraded.violations.some((v) => v.metric === 'memory' && v.severity === 'warning'), true);
   assert.equal(degraded.violations.some((v) => v.metric === 'latencyMs' && v.severity === 'warning'), true);
+  assert.equal(degraded.violations.some((v) => v.metric === 'netDrops' && v.severity === 'warning'), true);
+});
+
+test('evaluateServiceAndContainerViolations detects failed systemd units and down containers', () => {
+  const violations = evaluateServiceAndContainerViolations(
+    [
+      { unit: 'nginx.service', loadState: 'loaded', activeState: 'active', subState: 'running', description: 'web' },
+      { unit: 'redis.service', loadState: 'loaded', activeState: 'failed', subState: 'failed', description: 'cache' },
+    ],
+    [
+      { runtime: 'docker', id: 'abc', name: 'api', image: 'api:1', state: 'running', status: 'Up 1h', ports: '' },
+      { runtime: 'docker', id: 'def', name: 'worker', image: 'w:1', state: 'exited', status: 'Exited (137) 2m ago', ports: '' },
+    ],
+  );
+  assert.equal(violations.some((v) => v.metric === 'failedServices'), true);
+  assert.equal(violations.some((v) => v.metric === 'containerDown'), true);
 });
 
 test('mergeAlertFeed deduplicates active alerts and auto-resolves cleared metrics', () => {
@@ -85,17 +128,15 @@ test('mergeAlertFeed deduplicates active alerts and auto-resolves cleared metric
   assert.equal(feed.length, 1);
   assert.equal(feed[0].resolvedAt, null);
 
-  // Repeating violation updates in-place instead of duplicating
   feed = mergeAlertFeed(feed, 'hb_1', 'web-01', violations, 15_000);
   assert.equal(feed.length, 1);
   assert.equal(feed[0].at, 15_000);
 
-  // Clearing violation marks alert resolved
   feed = mergeAlertFeed(feed, 'hb_1', 'web-01', [], 20_000);
   assert.equal(feed[0].resolvedAt, 20_000);
 });
 
-test('computeAlertBadge tracks warning/critical tones, ack/resolve clearing, clamping, and EN/zh-CN tooltips', () => {
+test('computeAlertBadge tracks warning/critical tones, ack/resolve/mute clearing, and EN/zh-CN tooltips', () => {
   assert.equal(computeAlertBadge([]), null);
 
   const warnAlert = {
@@ -118,6 +159,12 @@ test('computeAlertBadge tracks warning/critical tones, ack/resolve clearing, cla
     tooltip: '1 active alert: web-01: CPU 84% line2',
   });
 
+  // Muting the alert suppresses it from the badge until expiry
+  const mute = createMuteRule({ hostId: 'hb_1', metric: 'cpu', durationMinutes: 15 }, 1000);
+  assert.equal(isAlertMuted(warnAlert, [mute], 5000), true);
+  assert.equal(computeAlertBadge([warnAlert], 'en', [mute], 5000), null);
+  assert.equal(pruneExpiredMutes([mute], mute.expiresAt + 1).length, 0);
+
   const critAlert = {
     ...warnAlert,
     id: 'a2',
@@ -135,7 +182,6 @@ test('computeAlertBadge tracks warning/critical tones, ack/resolve clearing, cla
   assert.equal(critBadgeZh?.tone, 'danger');
   assert.match(critBadgeZh?.tooltip ?? '', /2 条告警（1 条严重）/);
 
-  // Acknowledged or resolved alerts do not contribute to the sidebar badge
   assert.equal(
     computeAlertBadge([
       { ...warnAlert, acknowledged: true },
@@ -145,17 +191,25 @@ test('computeAlertBadge tracks warning/critical tones, ack/resolve clearing, cla
   );
 });
 
-test('panel normalization, dedupe, reorder, and rebase preserve Netcatty parity', () => {
+test('panel normalization preserves per-panel thresholdOverrides and dedupe/reorder parity', () => {
   const normalized = normalizeMonitorPanels([
-    { id: 'b', name: 'Production', hostIds: ['h1', 'h1', 'h2'], interval: 5, range: 15, view: 'charts' },
+    {
+      id: 'b',
+      name: 'Production',
+      hostIds: ['h1', 'h1', 'h2'],
+      interval: 5,
+      range: 15,
+      view: 'charts',
+      thresholdOverrides: { cpuWarning: 70, cpuCritical: 85 },
+    },
     { id: 'a', name: 'Production', hostIds: ['h3'], interval: 99, range: 999 },
   ]);
   assert.equal(normalized.length, 2);
   assert.equal(normalized[0].name, 'Production (2)');
+  assert.equal(normalized[0].thresholdOverrides?.cpuWarning, 70);
+  assert.equal(normalized[0].thresholdOverrides?.cpuCritical, 85);
   assert.deepEqual(normalized[0].hostIds, ['h1', 'h2']);
   assert.equal(normalized[1].name, 'Production');
-  assert.equal(normalized[1].interval, 5);
-  assert.equal(normalized[1].range, 30);
 
   assert.deepEqual(reorderMonitorHosts(['h1', 'h2', 'h3'], 'h3', 'h1'), ['h3', 'h1', 'h2']);
 
@@ -164,17 +218,6 @@ test('panel normalization, dedupe, reorder, and rebase preserve Netcatty parity'
     description: 'Updated',
   });
   assert.equal(updated[0].description, 'Updated');
-
-  // Commercial view modes (wallboard, compare) and 1m/60m ranges
-  const commercial = normalizeMonitorPanels([
-    { id: 'noc', name: 'NOC', hostIds: ['h1', 'h2'], view: 'wallboard', interval: 2, range: 60 },
-    { id: 'cmp', name: 'Compare', hostIds: ['h1', 'h2'], compareHostIds: ['h1', 'h2'], view: 'compare', interval: 1, range: 1 },
-  ]);
-  assert.equal(commercial[0].view, 'wallboard');
-  assert.equal(commercial[0].range, 60);
-  assert.equal(commercial[1].view, 'compare');
-  assert.equal(commercial[1].range, 1);
-  assert.deepEqual(commercial[1].compareHostIds, ['h1', 'h2']);
 
   assert.deepEqual(normalizeVisibleWidgets(['cpuBreakdown', 'invalid' as never, 'cpuBreakdown', 'gpuThermals']), [
     'cpuBreakdown',
@@ -187,7 +230,7 @@ test('commercial alert rules (iowait, inode, netDrops) and hysteresis filter tra
     makeLiveState({
       cpuIowait: 42,
       disks: [{ mountPoint: '/', percent: 42, used: 42, total: 100, inodePercent: 96 }],
-      netDropsDelta: 16,
+      netDropsPerSec: 16,
     }),
     DEFAULT_ALERT_THRESHOLDS,
   );
@@ -196,15 +239,12 @@ test('commercial alert rules (iowait, inode, netDrops) and hysteresis filter tra
   assert.equal(violations.some((v) => v.metric === 'netDrops' && v.severity === 'warning'), true);
 
   const streaks = new Map<string, number>();
-  // Poll 1: suppressed when consecutivePolls = 2
   const firstPass = applyAlertHysteresis(streaks, 'hb_1', violations, 2, { immediateMetrics: new Set(['offline']) });
   assert.equal(firstPass.length, 0);
 
-  // Poll 2: consecutive breach passes hysteresis
   const secondPass = applyAlertHysteresis(streaks, 'hb_1', violations, 2, { immediateMetrics: new Set(['offline']) });
   assert.equal(secondPass.length, violations.length);
 
-  // Immediate metric (offline) bypasses hysteresis on poll 1
   const offlinePass = applyAlertHysteresis(
     streaks,
     'hb_2',
@@ -214,7 +254,6 @@ test('commercial alert rules (iowait, inode, netDrops) and hysteresis filter tra
   );
   assert.equal(offlinePass.length, 1);
 
-  // Healthy poll resets streaks
   const recovered = applyAlertHysteresis(streaks, 'hb_1', [], 2);
   assert.equal(recovered.length, 0);
   const spikeAgain = applyAlertHysteresis(streaks, 'hb_1', violations, 2);

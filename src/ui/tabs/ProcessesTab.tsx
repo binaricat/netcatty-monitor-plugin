@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PluginDataGrid, type PluginDataGridColumn, type PluginDataGridSort } from '@netcatty/plugin-sdk/host-react';
 import type { SafeProcessSignal } from '../../domain/collectors';
 import { formatRssKb } from '../../domain/formatting';
@@ -28,15 +28,27 @@ function matchesProcState(state: string, filter: ProcStateFilter): boolean {
 export default function ProcessesTab({ host, engine, bridge, t }: ProcessesTabProps) {
   const [rows, setRows] = useState<ProcessRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [paused, setPaused] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [stateFilter, setStateFilter] = useState<ProcStateFilter>('all');
   const [sort, setSort] = useState<PluginDataGridSort | null>({ column: 'cpu', direction: 'desc' });
-  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [selectedPid, setSelectedPid] = useState<number | null>(null);
   const [pendingSignal, setPendingSignal] = useState<{ proc: ProcessRow; signal: SafeProcessSignal } | null>(null);
   const [signalBusy, setSignalBusy] = useState(false);
+  const inFlightRef = useRef(false);
+
+  const flashNotice = useCallback((msg: string) => {
+    setNotice(msg);
+    setTimeout(() => {
+      setNotice((curr) => (curr === msg ? null : curr));
+    }, 2_200);
+  }, []);
 
   const load = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoading(true);
     setError(null);
     try {
@@ -45,17 +57,22 @@ export default function ProcessesTab({ host, engine, bridge, t }: ProcessesTabPr
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   }, [engine, host]);
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (paused) return;
     const timer = setInterval(() => {
       void load();
     }, 6_000);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, paused]);
 
   const topCpu = useMemo(() => [...rows].sort((a, b) => b.cpuPercent - a.cpuPercent).slice(0, 5), [rows]);
   const topMem = useMemo(() => [...rows].sort((a, b) => b.memPercent - a.memPercent).slice(0, 5), [rows]);
@@ -118,14 +135,27 @@ export default function ProcessesTab({ host, engine, bridge, t }: ProcessesTabPr
     [filtered],
   );
 
-  const selectedProc = selectedIdx != null ? filtered[selectedIdx] ?? null : null;
+  const selectedProc = useMemo(
+    () => (selectedPid != null ? filtered.find((p) => p.pid === selectedPid) ?? null : null),
+    [filtered, selectedPid],
+  );
 
-  const confirmSignal = async () => {
-    if (!pendingSignal) return;
+  const selectedRowIndices = useMemo(() => {
+    if (selectedPid == null) return [];
+    const idx = filtered.findIndex((p) => p.pid === selectedPid);
+    return idx >= 0 ? [idx] : [];
+  }, [filtered, selectedPid]);
+
+  const executeSignal = async (proc: ProcessRow, signal: SafeProcessSignal) => {
     setSignalBusy(true);
+    setError(null);
     try {
-      await engine.sendProcessSignal(host, pendingSignal.proc.pid, pendingSignal.signal);
+      await engine.sendProcessSignal(host, proc.pid, signal);
       setPendingSignal(null);
+      if (signal === 'SIGKILL' || signal === 'SIGTERM') {
+        setSelectedPid((curr) => (curr === proc.pid ? null : curr));
+      }
+      flashNotice(`${signal} -> PID ${proc.pid}`);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -133,6 +163,25 @@ export default function ProcessesTab({ host, engine, bridge, t }: ProcessesTabPr
     } finally {
       setSignalBusy(false);
     }
+  };
+
+  const requestSignal = async (proc: ProcessRow, signal: SafeProcessSignal) => {
+    const hostConfirmed = await bridge.confirmAction({
+      title: t('processConfirmTitle'),
+      message: `${t('processConfirmBody')} ${proc.pid} (${signal})?\n${proc.command}`,
+      confirmLabel: `${t('processSendSignal')} (${signal})`,
+      destructive: signal === 'SIGKILL' || signal === 'SIGTERM',
+    });
+    if (hostConfirmed === true) {
+      await executeSignal(proc, signal);
+    } else if (hostConfirmed === null) {
+      setPendingSignal({ proc, signal });
+    }
+  };
+
+  const handleCopyCommand = async (cmd: string) => {
+    const ok = await bridge.copyText(cmd, 'Copy Process Command');
+    flashNotice(ok ? t('copied') : t('copyFailed'));
   };
 
   return (
@@ -197,10 +246,20 @@ export default function ProcessesTab({ host, engine, bridge, t }: ProcessesTabPr
             ))}
           </div>
           <span className="nm-badge nm-mono">{filtered.length}</span>
+          {notice && <span className="nm-badge nm-badge-ok">{notice}</span>}
         </div>
-        <button type="button" className="nm-btn" onClick={() => void load()} disabled={loading}>
-          {t('refreshNow')}
-        </button>
+        <div className="nm-toolbar-group">
+          <button
+            type="button"
+            className={`nm-btn ${paused ? 'nm-btn-primary' : ''}`}
+            onClick={() => setPaused((p) => !p)}
+          >
+            {paused ? t('resumeAutoRefresh') : t('pauseAutoRefresh')}
+          </button>
+          <button type="button" className="nm-btn" onClick={() => void load()} disabled={loading}>
+            {t('refreshNow')}
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -218,31 +277,31 @@ export default function ProcessesTab({ host, engine, bridge, t }: ProcessesTabPr
             <button
               type="button"
               className="nm-btn nm-btn-sm"
-              onClick={() => void bridge.copyText(selectedProc.command, 'Copy Process Command')}
+              onClick={() => void handleCopyCommand(selectedProc.command)}
             >
               {t('copyCommand')}
             </button>
             <button
               type="button"
               className="nm-btn nm-btn-sm"
-              disabled={selectedProc.pid <= 1}
-              onClick={() => setPendingSignal({ proc: selectedProc, signal: 'SIGHUP' })}
+              disabled={selectedProc.pid <= 1 || signalBusy}
+              onClick={() => void requestSignal(selectedProc, 'SIGHUP')}
             >
               SIGHUP
             </button>
             <button
               type="button"
               className="nm-btn nm-btn-sm"
-              disabled={selectedProc.pid <= 1}
-              onClick={() => setPendingSignal({ proc: selectedProc, signal: 'SIGTERM' })}
+              disabled={selectedProc.pid <= 1 || signalBusy}
+              onClick={() => void requestSignal(selectedProc, 'SIGTERM')}
             >
               {t('processKillTerm')}
             </button>
             <button
               type="button"
               className="nm-btn nm-btn-sm nm-btn-danger"
-              disabled={selectedProc.pid <= 1}
-              onClick={() => setPendingSignal({ proc: selectedProc, signal: 'SIGKILL' })}
+              disabled={selectedProc.pid <= 1 || signalBusy}
+              onClick={() => void requestSignal(selectedProc, 'SIGKILL')}
             >
               {t('processKillForce')}
             </button>
@@ -254,11 +313,16 @@ export default function ProcessesTab({ host, engine, bridge, t }: ProcessesTabPr
         <PluginDataGrid
           columns={columns}
           rows={gridRows}
+          rowKeyField="pid"
+          selectedRowIndices={selectedRowIndices}
           sort={sort}
           loading={loading && rows.length === 0}
           onSortChange={setSort}
-          onCellSelect={({ rowIndex }) => setSelectedIdx(rowIndex)}
-          emptyMessage={t('loadingData')}
+          onCellSelect={({ rowIndex }) => {
+            const proc = filtered[rowIndex];
+            setSelectedPid(proc ? proc.pid : null);
+          }}
+          emptyMessage={error ? error : t('loadingData')}
         />
       </div>
 
@@ -276,7 +340,12 @@ export default function ProcessesTab({ host, engine, bridge, t }: ProcessesTabPr
               <button type="button" className="nm-btn" onClick={() => setPendingSignal(null)} disabled={signalBusy}>
                 {t('processCancel')}
               </button>
-              <button type="button" className="nm-btn nm-btn-danger" onClick={() => void confirmSignal()} disabled={signalBusy}>
+              <button
+                type="button"
+                className="nm-btn nm-btn-danger"
+                onClick={() => void executeSignal(pendingSignal.proc, pendingSignal.signal)}
+                disabled={signalBusy}
+              >
                 {t('processSendSignal')} ({pendingSignal.signal})
               </button>
             </div>

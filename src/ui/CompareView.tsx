@@ -1,8 +1,9 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   PluginDataGrid,
   PluginMetricChart,
   type PluginDataGridColumn,
+  type PluginDataGridSort,
   type PluginMetricChartColor,
 } from '@netcatty/plugin-sdk/host-react';
 import { evaluateHostHealth } from '../domain/alerts';
@@ -32,6 +33,7 @@ export interface CompareViewProps {
   interval: MonitorInterval;
   range: MonitorRangeMinutes;
   thresholds: AlertThresholds;
+  now?: number;
   t: (key: I18nKey) => string;
   onToggleCompareHost: (hostId: string) => void;
   onInspectHost: (hostId: string) => void;
@@ -44,11 +46,12 @@ export function CompareView({
   interval,
   range,
   thresholds,
+  now = Date.now(),
   t,
   onToggleCompareHost,
   onInspectHost,
 }: CompareViewProps) {
-  const now = Date.now();
+  const [sort, setSort] = useState<PluginDataGridSort | null>({ column: 'health', direction: 'asc' });
   const rangeMs = range * 60_000;
   const intervalMs = interval * 1_000;
 
@@ -77,41 +80,62 @@ export function CompareView({
   const columns = useMemo<PluginDataGridColumn[]>(
     () => [
       { name: 'host', type: 'text', width: 180, sortable: true },
-      { name: 'health', type: 'text', width: 88, sortable: true },
-      { name: 'cpu', type: 'text', width: 95 },
-      { name: 'iowait', type: 'text', width: 82 },
-      { name: 'memory', type: 'text', width: 92 },
-      { name: 'disk', type: 'text', width: 82 },
+      { name: 'health', type: 'number', width: 88, sortable: true },
+      { name: 'cpu', type: 'number', width: 95, sortable: true },
+      { name: 'iowait', type: 'number', width: 82, sortable: true },
+      { name: 'memory', type: 'number', width: 92, sortable: true },
+      { name: 'disk', type: 'number', width: 82, sortable: true },
       { name: 'iops', type: 'text', width: 120 },
       { name: 'network', type: 'text', width: 145 },
       { name: 'load', type: 'text', width: 115 },
-      { name: 'latency', type: 'text', width: 84 },
+      { name: 'latency', type: 'number', width: 84, sortable: true },
     ],
     [],
   );
 
-  const rows = useMemo(
-    () =>
-      comparedHosts.map(({ host, state }) => {
-        const s = state?.stats;
-        const { health } = evaluateHostHealth(state, thresholds);
-        const memPct = formatMemoryPercent(s?.memUsed, s?.memTotal);
-        return {
-          _hostId: host.hostId,
-          host: host.label,
-          health: `${health.score}/100`,
-          cpu: formatPercent(s?.cpu, 1),
-          iowait: s?.cpuIowait != null ? `${s.cpuIowait.toFixed(1)}%` : '--',
-          memory: formatPercent(memPct, 1),
-          disk: formatPercent(s?.diskPercent, 0),
-          iops: formatIops(s?.diskReadIops, s?.diskWriteIops),
-          network: s?.networkReady ? `↓${formatMonitorRate(s.netRxSpeed)} ↑${formatMonitorRate(s.netTxSpeed)}` : '--',
-          load: formatLoadAverage(s?.loadAverage),
-          latency: formatLatency(state?.mode === 'probe' ? state.probe?.rttMs : (s?.latencyMs ?? s?.responseLatencyMs)),
-        };
-      }),
-    [comparedHosts, thresholds],
-  );
+  const rows = useMemo(() => {
+    const mapped = comparedHosts.map(({ host, state }) => {
+      const s = state?.stats;
+      const { health } = evaluateHostHealth(state, thresholds);
+      const memPct = formatMemoryPercent(s?.memUsed, s?.memTotal);
+      const latencyVal = state?.mode === 'probe' ? state.probe?.rttMs : (s?.latencyMs ?? s?.responseLatencyMs);
+      return {
+        _hostId: host.hostId,
+        _healthScore: health.score,
+        _cpu: s?.cpu ?? -1,
+        _iowait: s?.cpuIowait ?? -1,
+        _memory: memPct ?? -1,
+        _disk: s?.diskPercent ?? -1,
+        _latency: latencyVal ?? Number.POSITIVE_INFINITY,
+        host: host.label,
+        health: `${health.score}/100`,
+        cpu: formatPercent(s?.cpu, 1),
+        iowait: s?.cpuIowait != null ? `${s.cpuIowait.toFixed(1)}%` : '--',
+        memory: formatPercent(memPct, 1),
+        disk: formatPercent(s?.diskPercent, 0),
+        iops: formatIops(s?.diskReadIops, s?.diskWriteIops),
+        network: s?.networkReady ? `↓${formatMonitorRate(s.netRxSpeed)} ↑${formatMonitorRate(s.netTxSpeed)}` : '--',
+        load: formatLoadAverage(s?.loadAverage),
+        latency: formatLatency(latencyVal),
+      };
+    });
+
+    if (sort) {
+      const dir = sort.direction === 'asc' ? 1 : -1;
+      mapped.sort((a, b) => {
+        switch (sort.column) {
+          case 'health': return (a._healthScore - b._healthScore) * dir;
+          case 'cpu': return (a._cpu - b._cpu) * dir;
+          case 'iowait': return (a._iowait - b._iowait) * dir;
+          case 'memory': return (a._memory - b._memory) * dir;
+          case 'disk': return (a._disk - b._disk) * dir;
+          case 'latency': return (a._latency - b._latency) * dir;
+          default: return a.host.localeCompare(b.host) * dir;
+        }
+      });
+    }
+    return mapped;
+  }, [comparedHosts, thresholds, sort]);
 
   if (hosts.length < 2) {
     return (
@@ -148,7 +172,7 @@ export function CompareView({
         })}
       </div>
 
-      {/* Synchronized Multi-Host Overlay Charts */}
+      {/* 5 Synchronized Multi-Host Overlay Charts: CPU, Memory, Network, Disk I/O, Latency */}
       <div className="nm-chart-grid">
         <section className="nm-panel-card">
           <div className="nm-panel-card-head">
@@ -241,7 +265,38 @@ export function CompareView({
 
         <section className="nm-panel-card">
           <div className="nm-panel-card-head">
-            <h3 className="nm-panel-card-title">{t('metricDiskIo')} / {t('metricLatency')}</h3>
+            <h3 className="nm-panel-card-title">{t('metricDiskIo')} (R + W)</h3>
+            <span className="nm-panel-card-sub nm-mono">bytes/s</span>
+          </div>
+          <PluginMetricChart
+            variant="line"
+            height={165}
+            rangeMs={rangeMs}
+            intervalMs={intervalMs}
+            endAt={now}
+            min={0}
+            max="auto"
+            showGrid
+            showAxes
+            showLegend
+            interactive
+            ariaLabel={`${t('viewCompare')} ${t('metricDiskIo')}`}
+            series={comparedHosts.map(({ host, state, color }) => ({
+              id: host.hostId,
+              label: host.label,
+              color,
+              unit: 'bytes/s',
+              points: (state?.points ?? []).map((p) => ({
+                at: p.at,
+                value: p.diskRead != null || p.diskWrite != null ? (p.diskRead ?? 0) + (p.diskWrite ?? 0) : null,
+              })),
+            }))}
+          />
+        </section>
+
+        <section className="nm-panel-card">
+          <div className="nm-panel-card-head">
+            <h3 className="nm-panel-card-title">{t('metricLatency')}</h3>
             <span className="nm-panel-card-sub nm-mono">ms</span>
           </div>
           <PluginMetricChart
@@ -274,6 +329,8 @@ export function CompareView({
         <PluginDataGrid
           columns={columns}
           rows={rows}
+          sort={sort}
+          onSortChange={setSort}
           onCellDoubleClick={({ rowIndex }) => {
             const row = rows[rowIndex];
             if (row?._hostId) onInspectHost(row._hostId);

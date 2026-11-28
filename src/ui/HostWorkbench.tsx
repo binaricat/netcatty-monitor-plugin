@@ -1,12 +1,15 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { PluginPopover } from '@netcatty/plugin-sdk/host-react';
-import { evaluateHostHealth } from '../domain/alerts';
+import { evaluateHostHealth, isAlertMuted } from '../domain/alerts';
 import { formatLatency } from '../domain/formatting';
 import type { I18nKey, MonitorLocale } from '../domain/i18n';
 import { ALL_OVERVIEW_WIDGETS, MONITOR_RANGES } from '../domain/panels';
 import type {
   AlertEvent,
+  AlertMetric,
+  AlertMuteRule,
   AlertThresholds,
+  HostHealthCheck,
   HostRuntimeState,
   MonitorHostRef,
   MonitorInterval,
@@ -14,15 +17,16 @@ import type {
   OverviewWidgetKey,
 } from '../domain/types';
 import type { MonitorHostBridge } from '../services/hostBridge';
-import type { MonitorEngine } from '../services/monitorEngine';
+import { isProbeProtocol, type MonitorEngine } from '../services/monitorEngine';
 import { OverviewTab } from './tabs/OverviewTab';
 
 const ProcessesTab = lazy(() => import('./tabs/ProcessesTab'));
 const ServicesTab = lazy(() => import('./tabs/ServicesTab'));
 const PortsTab = lazy(() => import('./tabs/PortsTab'));
+const HealthChecksTab = lazy(() => import('./tabs/HealthChecksTab'));
 const AlertsTab = lazy(() => import('./tabs/AlertsTab'));
 
-export type HostDetailTab = 'overview' | 'processes' | 'services' | 'ports' | 'alerts';
+export type HostDetailTab = 'overview' | 'processes' | 'services' | 'ports' | 'healthChecks' | 'alerts';
 
 const WIDGET_LABEL_KEY: Record<OverviewWidgetKey, I18nKey> = {
   cpuBreakdown: 'widgetCpuBreakdown',
@@ -40,10 +44,15 @@ export interface HostWorkbenchProps {
   interval: MonitorInterval;
   range: MonitorRangeMinutes;
   alerts: AlertEvent[];
+  mutes: readonly AlertMuteRule[];
+  healthChecks: HostHealthCheck[];
   thresholds: AlertThresholds;
+  panelName?: string | null;
+  hasPanelOverrides?: boolean;
   visibleWidgets: readonly OverviewWidgetKey[];
   engine: MonitorEngine;
   bridge: MonitorHostBridge;
+  now: number;
   locale: MonitorLocale;
   t: (key: I18nKey) => string;
   onBack: () => void;
@@ -53,9 +62,13 @@ export interface HostWorkbenchProps {
   onOpenSession: (mode: 'terminal' | 'sftp' | 'remoteDesktop') => void;
   onExportSnapshot: (format: 'json' | 'md') => void;
   onSaveThresholds: (next: AlertThresholds) => void;
+  onSavePanelOverrides?: (next: AlertThresholds | null) => void;
+  onSaveHostChecks: (hostId: string, next: HostHealthCheck[]) => void;
   onAckAlert: (id: string) => void;
-  onAckAll: () => void;
-  onClearResolved: () => void;
+  onAckAll: (hostId?: string | null) => void;
+  onClearResolved: (hostId?: string | null) => void;
+  onMuteAlert: (options: { hostId?: string | null; metric?: AlertMetric | null; durationMinutes: 15 | 60 | 1440; label?: string }) => void;
+  onRemoveMute: (muteId: string) => void;
 }
 
 export default function HostWorkbench({
@@ -64,10 +77,15 @@ export default function HostWorkbench({
   interval,
   range,
   alerts,
+  mutes,
+  healthChecks,
   thresholds,
+  panelName,
+  hasPanelOverrides,
   visibleWidgets,
   engine,
   bridge,
+  now,
   locale,
   t,
   onBack,
@@ -77,15 +95,22 @@ export default function HostWorkbench({
   onOpenSession,
   onExportSnapshot,
   onSaveThresholds,
+  onSavePanelOverrides,
+  onSaveHostChecks,
   onAckAlert,
   onAckAll,
   onClearResolved,
+  onMuteAlert,
+  onRemoveMute,
 }: HostWorkbenchProps) {
   const [activeTab, setActiveTab] = useState<HostDetailTab>('overview');
   const [widgetsOpen, setWidgetsOpen] = useState(false);
-  const isProbe = state?.mode === 'probe' || host.protocol === 'rdp' || host.protocol === 'vnc';
+  const isProbe = state?.mode === 'probe' || isProbeProtocol(host.protocol);
   const { health } = evaluateHostHealth(state, thresholds);
-  const hostAlerts = alerts.filter((a) => a.hostId === host.hostId && !a.resolvedAt);
+  const hostActiveUnacked = alerts.filter(
+    (a) => a.hostId === host.hostId && !a.resolvedAt && !a.acknowledged && !isAlertMuted(a, mutes, now),
+  );
+  const hostHasCritical = hostActiveUnacked.some((a) => a.severity === 'critical');
   const latency = isProbe ? state?.probe?.rttMs : (state?.stats?.latencyMs ?? state?.stats?.responseLatencyMs);
 
   return (
@@ -228,6 +253,15 @@ export default function HostWorkbench({
             >
               {t('tabNetwork')}
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'healthChecks'}
+              className={`nm-tab ${activeTab === 'healthChecks' ? 'nm-tab-active' : ''}`}
+              onClick={() => setActiveTab('healthChecks')}
+            >
+              {t('tabHealthChecks')}
+            </button>
           </>
         )}
         <button
@@ -238,7 +272,11 @@ export default function HostWorkbench({
           onClick={() => setActiveTab('alerts')}
         >
           {t('tabAlerts')}
-          {hostAlerts.length > 0 && <span className="nm-badge nm-badge-crit">{hostAlerts.length}</span>}
+          {hostActiveUnacked.length > 0 && (
+            <span className={`nm-badge ${hostHasCritical ? 'nm-badge-crit' : 'nm-badge-warn'}`}>
+              {hostActiveUnacked.length}
+            </span>
+          )}
         </button>
       </nav>
 
@@ -251,25 +289,55 @@ export default function HostWorkbench({
           range={range}
           thresholds={thresholds}
           visibleWidgets={visibleWidgets}
+          now={now}
           locale={locale}
           t={t}
         />
       ) : (
         <Suspense fallback={<div className="nm-content">{t('loadingData')}</div>}>
           {activeTab === 'processes' && <ProcessesTab host={host} engine={engine} bridge={bridge} t={t} />}
-          {activeTab === 'services' && <ServicesTab host={host} engine={engine} bridge={bridge} t={t} />}
-          {activeTab === 'ports' && <PortsTab host={host} engine={engine} bridge={bridge} t={t} />}
+          {activeTab === 'services' && (
+            <ServicesTab
+              host={host}
+              osFamily={state?.stats?.osFamily}
+              engine={engine}
+              bridge={bridge}
+              t={t}
+            />
+          )}
+          {activeTab === 'ports' && (
+            <PortsTab host={host} state={state} engine={engine} bridge={bridge} locale={locale} t={t} />
+          )}
+          {activeTab === 'healthChecks' && (
+            <HealthChecksTab
+              host={host}
+              state={state}
+              checks={healthChecks}
+              engine={engine}
+              now={now}
+              locale={locale}
+              t={t}
+              onSaveHostChecks={onSaveHostChecks}
+            />
+          )}
           {activeTab === 'alerts' && (
             <AlertsTab
               alerts={alerts}
+              mutes={mutes}
               thresholds={thresholds}
+              panelName={panelName}
+              hasPanelOverrides={hasPanelOverrides}
               hostFilterId={host.hostId}
+              now={now}
               locale={locale}
               t={t}
               onSaveThresholds={onSaveThresholds}
+              onSavePanelOverrides={onSavePanelOverrides}
               onAckAlert={onAckAlert}
               onAckAll={onAckAll}
               onClearResolved={onClearResolved}
+              onMuteAlert={onMuteAlert}
+              onRemoveMute={onRemoveMute}
             />
           )}
         </Suspense>

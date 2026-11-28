@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildMonitorDiskListLayout,
+  DISK_IO_ASSIGNMENT,
   diskIoRates,
   isMonitorSystemDisk,
   parseDiskIo,
@@ -12,6 +13,7 @@ import { parseGpuStats, parseThermalSensors } from '../src/domain/gpu.js';
 import {
   formatCompactCount,
   formatDiskGiB,
+  formatFullHostDiagnosticMarkdown,
   formatIops,
   formatMarkdownDiagnostics,
   formatMemoryMiB,
@@ -36,7 +38,6 @@ test('disk grouping and system-disk auto-expand alert preserves Netcatty parity'
     ['/', '/boot', '/var', '/data'],
   );
 
-  // Under 80%: collapsed by default
   const collapsed = buildMonitorDiskListLayout({
     disks: [
       { mountPoint: '/', percent: 50, used: 50, total: 100 },
@@ -46,9 +47,8 @@ test('disk grouping and system-disk auto-expand alert preserves Netcatty parity'
   });
   assert.equal(collapsed.expanded, false);
   assert.equal(collapsed.forcedExpanded, false);
-  assert.equal(collapsed.rows.length, 3); // '/', '/data', system header
+  assert.equal(collapsed.rows.length, 3);
 
-  // System disk > 80%: forced expanded
   const alerted = buildMonitorDiskListLayout({
     disks: [
       { mountPoint: '/', percent: 50, used: 50, total: 100 },
@@ -60,12 +60,15 @@ test('disk grouping and system-disk auto-expand alert preserves Netcatty parity'
   assert.equal(alerted.rows.some((r) => r.kind === 'disk' && r.disk.mountPoint === '/var' && r.alert), true);
 });
 
-test('disk I/O and partition I/O calculation', () => {
-  const prev = parseDiskIo('10.0;sda:1000:2000');
-  const curr = parseDiskIo('12.0;sda:1100:2200');
+test('disk I/O covers NVMe/VirtIO without $d/device, skips stacked slaves to avoid 2x double-count, and tolerates hot-plugged device count changes', () => {
+  assert.doesNotMatch(DISK_IO_ASSIGNMENT, /\$d\/device/);
+  assert.match(DISK_IO_ASSIGNMENT, /\$d\/slaves/);
+  const prev = parseDiskIo('10.0;dm-0:1000:2000,md0:500:500');
+  // Hot-plugged nvme1n1 appears in current snapshot
+  const curr = parseDiskIo('12.0;dm-0:1100:2200,md0:520:540,nvme1n1:10:20');
   const rates = diskIoRates(curr, prev);
-  assert.equal(rates.diskReadSpeed, (100 * 512) / 2);
-  assert.equal(rates.diskWriteSpeed, (200 * 512) / 2);
+  assert.equal(rates.diskReadSpeed, ((100 + 20) * 512) / 2);
+  assert.equal(rates.diskWriteSpeed, ((200 + 40) * 512) / 2);
 
   const pPrev = parseDiskIo('10.0;8-1:500:500');
   const pCurr = parseDiskIo('12.0;8-1:520:540');
@@ -93,7 +96,7 @@ test('GPU & thermal sensor parsing supports multi-GPU + temp + power + commas in
   assert.equal(thermals[2].label, 'nvme #2');
 });
 
-test('formatting helpers match Netcatty conventions', () => {
+test('formatting helpers escape Markdown pipes and build full diagnostic reports', () => {
   assert.equal(formatMonitorRate(1500), '1.5 KB/s');
   assert.equal(formatMonitorRate(2_500_000), '2.5 MB/s');
   assert.equal(formatMonitorRate(3_200_000_000), '3.2 GB/s');
@@ -110,7 +113,7 @@ test('formatting helpers match Netcatty conventions', () => {
     generatedAt: '2026-11-28T00:00:00Z',
     hosts: [
       {
-        label: 'web-01',
+        label: 'web|01',
         hostname: '10.0.0.1',
         status: 'live',
         cpu: 42,
@@ -118,13 +121,25 @@ test('formatting helpers match Netcatty conventions', () => {
         diskPercent: 55,
         load: '0.80 / 0.70 / 0.60',
         latency: '18 ms',
-        os: 'Ubuntu 24.04',
+        os: 'Ubuntu | 24.04',
       },
     ],
     activeAlerts: [],
   });
   assert.match(md, /# Netcatty Monitor Diagnostics — Prod Fleet/);
-  assert.match(md, /\| web-01 \(10\.0\.0\.1\) \| live \| 42\.0% \| 60\.0% \| 55% \|/);
+  assert.match(md, /\| web\\\|01 \(10\.0\.0\.1\) \| live \| 42\.0% \| 60\.0% \| 55% \|/);
+  assert.match(md, /Ubuntu \\\| 24\.04/);
+
+  const full = formatFullHostDiagnosticMarkdown({
+    label: 'web-01',
+    hostname: '10.0.0.1',
+    generatedAt: '2026-11-28T00:00:00Z',
+    sessionUptimePct: 99.5,
+    ports: [{ protocol: 'tcp', localAddress: '0.0.0.0', port: 443, process: 'nginx' }],
+    diagnostics: [{ kind: 'ping', target: '1.1.1.1', ok: true, output: '4 packets transmitted, 4 received' }],
+  });
+  assert.match(full, /Session Availability: 99\.5%/);
+  assert.match(full, /PING \(1\.1\.1\.1\) — OK/);
 });
 
 test('7-field disk I/O computes IOPS, %util, queue depth, and inode alert auto-expands system disks', () => {

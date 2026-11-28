@@ -2,10 +2,13 @@ import { formatMemoryPercent } from './formatting';
 import type {
   AlertEvent,
   AlertMetric,
+  AlertMuteRule,
   AlertSeverity,
   AlertThresholds,
+  ContainerRow,
   HealthSummary,
   HostRuntimeState,
+  SystemdServiceRow,
 } from './types';
 
 export const DEFAULT_ALERT_THRESHOLDS: AlertThresholds = {
@@ -39,28 +42,61 @@ export function normalizeAlertThresholds(raw: unknown): AlertThresholds {
     const fallback = DEFAULT_ALERT_THRESHOLDS[key] as number;
     return Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : fallback;
   };
+  const pair = (
+    warnKey: keyof AlertThresholds,
+    critKey: keyof AlertThresholds,
+    wMin: number,
+    wMax: number,
+    cMin: number,
+    cMax: number,
+  ): [number, number] => {
+    const w = num(warnKey, wMin, wMax);
+    const c = Math.max(w, num(critKey, cMin, cMax));
+    return [w, Math.min(cMax, c)];
+  };
+
+  const [cpuWarning, cpuCritical] = pair('cpuWarning', 'cpuCritical', 10, 100, 10, 100);
+  const [iowaitWarning, iowaitCritical] = pair('iowaitWarning', 'iowaitCritical', 5, 100, 10, 100);
+  const [memoryWarning, memoryCritical] = pair('memoryWarning', 'memoryCritical', 10, 100, 10, 100);
+  const [swapWarning, swapCritical] = pair('swapWarning', 'swapCritical', 10, 100, 10, 100);
+  const [diskWarning, diskCritical] = pair('diskWarning', 'diskCritical', 10, 100, 10, 100);
+  const [inodeWarning, inodeCritical] = pair('inodeWarning', 'inodeCritical', 10, 100, 10, 100);
+  const [loadPerCoreWarning, loadPerCoreCritical] = pair('loadPerCoreWarning', 'loadPerCoreCritical', 0.2, 20, 0.5, 40);
+  const [netDropsWarning, netDropsCritical] = pair('netDropsWarning', 'netDropsCritical', 1, 100_000, 5, 1_000_000);
+  const [latencyWarningMs, latencyCriticalMs] = pair('latencyWarningMs', 'latencyCriticalMs', 20, 5000, 50, 10000);
+
   return {
-    cpuWarning: num('cpuWarning', 10, 100),
-    cpuCritical: num('cpuCritical', 10, 100),
-    iowaitWarning: num('iowaitWarning', 5, 100),
-    iowaitCritical: num('iowaitCritical', 10, 100),
-    memoryWarning: num('memoryWarning', 10, 100),
-    memoryCritical: num('memoryCritical', 10, 100),
-    swapWarning: num('swapWarning', 10, 100),
-    swapCritical: num('swapCritical', 10, 100),
-    diskWarning: num('diskWarning', 10, 100),
-    diskCritical: num('diskCritical', 10, 100),
-    inodeWarning: num('inodeWarning', 10, 100),
-    inodeCritical: num('inodeCritical', 10, 100),
-    loadPerCoreWarning: num('loadPerCoreWarning', 0.2, 20),
-    loadPerCoreCritical: num('loadPerCoreCritical', 0.5, 40),
-    netDropsWarning: num('netDropsWarning', 1, 100_000),
-    netDropsCritical: num('netDropsCritical', 5, 1_000_000),
-    latencyWarningMs: num('latencyWarningMs', 20, 5000),
-    latencyCriticalMs: num('latencyCriticalMs', 50, 10000),
+    cpuWarning,
+    cpuCritical,
+    iowaitWarning,
+    iowaitCritical,
+    memoryWarning,
+    memoryCritical,
+    swapWarning,
+    swapCritical,
+    diskWarning,
+    diskCritical,
+    inodeWarning,
+    inodeCritical,
+    loadPerCoreWarning,
+    loadPerCoreCritical,
+    netDropsWarning,
+    netDropsCritical,
+    latencyWarningMs,
+    latencyCriticalMs,
     consecutivePolls: Math.round(num('consecutivePolls', 1, 10)),
     alertOnOffline: typeof r.alertOnOffline === 'boolean' ? r.alertOnOffline : DEFAULT_ALERT_THRESHOLDS.alertOnOffline,
   };
+}
+
+export function resolveEffectiveThresholds(
+  globalThresholds: AlertThresholds,
+  panelOverrides?: Partial<AlertThresholds>,
+): AlertThresholds {
+  if (!panelOverrides || Object.keys(panelOverrides).length === 0) {
+    return globalThresholds;
+  }
+  return normalizeAlertThresholds({ ...globalThresholds, ...panelOverrides });
 }
 
 export interface EvaluatedViolation {
@@ -187,13 +223,17 @@ export function evaluateHostHealth(
     );
   }
 
-  if (stats.networkReady && typeof stats.netDropsDelta === 'number' && stats.netDropsDelta > 0) {
+  const netDropsRate =
+    typeof stats.netDropsPerSec === 'number' && Number.isFinite(stats.netDropsPerSec)
+      ? stats.netDropsPerSec
+      : stats.netDropsDelta;
+  if (stats.networkReady && typeof netDropsRate === 'number' && netDropsRate > 0) {
     checkUpper(
       'netDrops',
-      stats.netDropsDelta,
+      netDropsRate,
       thresholds.netDropsWarning,
       thresholds.netDropsCritical,
-      (v) => `DROPS +${Math.round(v)}`,
+      (v) => `DROPS ${v >= 10 ? Math.round(v) : v.toFixed(1)}/s`,
     );
   }
 
@@ -219,6 +259,39 @@ export function evaluateHostHealth(
     },
     violations,
   };
+}
+
+export function evaluateServiceAndContainerViolations(
+  services: readonly SystemdServiceRow[],
+  containers: readonly ContainerRow[],
+): EvaluatedViolation[] {
+  const violations: EvaluatedViolation[] = [];
+  const failedServices = services.filter((s) => s.activeState.toLowerCase() === 'failed');
+  if (failedServices.length > 0) {
+    const preview = failedServices.slice(0, 2).map((s) => s.unit).join(', ');
+    violations.push({
+      metric: 'failedServices',
+      severity: failedServices.length >= 3 ? 'critical' : 'warning',
+      value: failedServices.length,
+      threshold: 1,
+      label: `FAILED SVC (${failedServices.length}: ${preview})`,
+    });
+  }
+  const downContainers = containers.filter((c) => {
+    const st = c.state.toLowerCase();
+    return st === 'dead' || st === 'restarting' || (st === 'exited' && !/\(0\)/.test(c.status));
+  });
+  if (downContainers.length > 0) {
+    const preview = downContainers.slice(0, 2).map((c) => c.name).join(', ');
+    violations.push({
+      metric: 'containerDown',
+      severity: 'warning',
+      value: downContainers.length,
+      threshold: 1,
+      label: `CONTAINER DOWN (${downContainers.length}: ${preview})`,
+    });
+  }
+  return violations;
 }
 
 /**
@@ -260,12 +333,18 @@ export function mergeAlertFeed(
   violations: readonly EvaluatedViolation[],
   now = Date.now(),
   maxEvents = 200,
+  options: { scopedMetrics?: ReadonlySet<AlertMetric> } = {},
 ): AlertEvent[] {
   const next = existing.map((ev) => ({ ...ev }));
   const activeMetrics = new Set(violations.map((v) => v.metric));
 
   for (const ev of next) {
-    if (ev.hostId === hostId && !ev.resolvedAt && !activeMetrics.has(ev.metric)) {
+    if (
+      ev.hostId === hostId &&
+      !ev.resolvedAt &&
+      !activeMetrics.has(ev.metric) &&
+      (!options.scopedMetrics || options.scopedMetrics.has(ev.metric))
+    ) {
       ev.resolvedAt = now;
     }
   }
@@ -302,6 +381,96 @@ export function mergeAlertFeed(
   return next.slice(0, maxEvents);
 }
 
+export function normalizeAlertEvents(raw: unknown): AlertEvent[] {
+  if (!Array.isArray(raw)) return [];
+  const validMetrics = new Set<string>([
+    'cpu', 'cpuIowait', 'memory', 'swap', 'disk', 'inode',
+    'loadPerCore', 'netDrops', 'latencyMs', 'offline', 'failedServices', 'containerDown',
+  ]);
+  const out: AlertEvent[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (
+      typeof r.id !== 'string' ||
+      typeof r.hostId !== 'string' ||
+      typeof r.hostLabel !== 'string' ||
+      typeof r.metric !== 'string' ||
+      !validMetrics.has(r.metric) ||
+      typeof r.message !== 'string' ||
+      typeof r.at !== 'number'
+    ) {
+      continue;
+    }
+    const sev = r.severity === 'critical' || r.severity === 'warning' || r.severity === 'info' ? r.severity : 'warning';
+    out.push({
+      id: r.id,
+      hostId: r.hostId,
+      hostLabel: r.hostLabel,
+      metric: r.metric as AlertMetric,
+      severity: sev,
+      value: typeof r.value === 'number' && Number.isFinite(r.value) ? r.value : null,
+      threshold: typeof r.threshold === 'number' && Number.isFinite(r.threshold) ? r.threshold : null,
+      message: r.message,
+      startedAt: typeof r.startedAt === 'number' ? r.startedAt : r.at,
+      at: r.at,
+      acknowledged: Boolean(r.acknowledged),
+      resolvedAt: typeof r.resolvedAt === 'number' ? r.resolvedAt : null,
+    });
+  }
+  return out.slice(0, 200);
+}
+
+export function normalizeAlertMutes(raw: unknown, now = Date.now()): AlertMuteRule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AlertMuteRule[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.id !== 'string' || typeof r.expiresAt !== 'number' || r.expiresAt <= now) continue;
+    out.push({
+      id: r.id,
+      hostId: typeof r.hostId === 'string' && r.hostId ? r.hostId : null,
+      metric: typeof r.metric === 'string' && r.metric ? (r.metric as AlertMetric) : null,
+      expiresAt: r.expiresAt,
+      ...(typeof r.label === 'string' ? { label: r.label } : {}),
+    });
+  }
+  return out.slice(0, 100);
+}
+
+export function pruneExpiredMutes(mutes: readonly AlertMuteRule[], now = Date.now()): AlertMuteRule[] {
+  return mutes.filter((m) => m.expiresAt > now);
+}
+
+export function isAlertMuted(
+  alert: Pick<AlertEvent, 'hostId' | 'metric'>,
+  mutes: readonly AlertMuteRule[],
+  now = Date.now(),
+): boolean {
+  return mutes.some((m) => {
+    if (m.expiresAt <= now) return false;
+    const hostMatch = !m.hostId || m.hostId === alert.hostId;
+    const metricMatch = !m.metric || m.metric === alert.metric;
+    return hostMatch && metricMatch;
+  });
+}
+
+export function createMuteRule(
+  options: { hostId?: string | null; metric?: AlertMetric | null; durationMinutes: 15 | 60 | 1440; label?: string },
+  now = Date.now(),
+): AlertMuteRule {
+  const hostPart = options.hostId ?? 'all';
+  const metricPart = options.metric ?? 'all';
+  return {
+    id: `mute:${hostPart}:${metricPart}:${now}`,
+    hostId: options.hostId ?? null,
+    metric: options.metric ?? null,
+    expiresAt: now + options.durationMinutes * 60_000,
+    ...(options.label ? { label: options.label } : {}),
+  };
+}
+
 export interface AlertSidebarBadge {
   count: number;
   tone: 'warning' | 'danger';
@@ -311,8 +480,10 @@ export interface AlertSidebarBadge {
 export function computeAlertBadge(
   alerts: readonly AlertEvent[],
   locale: 'en' | 'zh-CN' = 'en',
+  mutes: readonly AlertMuteRule[] = [],
+  now = Date.now(),
 ): AlertSidebarBadge | null {
-  const active = alerts.filter((a) => !a.resolvedAt && !a.acknowledged);
+  const active = alerts.filter((a) => !a.resolvedAt && !a.acknowledged && !isAlertMuted(a, mutes, now));
   if (active.length === 0) return null;
 
   const count = Math.min(999, active.length);

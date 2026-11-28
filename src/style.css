@@ -1307,3 +1307,55 @@
   border-radius: 0;
   background: var(--plugin-surface-subtle);
 }
+
+/* Wave 1 & 2 Additions: Host CodeEditor Logs Drawer, Wallboard Header Actions & Export Feedback */
+.nm-log-panel-editor {
+  max-height: none;
+}
+
+.nm-log-editor-wrap {
+  width: 100%;
+  min-height: 150px;
+  background: var(--plugin-surface-subtle);
+}
+
+.nm-wall-title-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--plugin-fg);
+  cursor: pointer;
+  text-align: left;
+}
+
+.nm-wall-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.nm-toast-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 16px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--plugin-hairline);
+  flex-shrink: 0;
+}
+
+.nm-toast-ok {
+  background: color-mix(in srgb, var(--plugin-ok) 10%, var(--plugin-surface));
+  color: var(--plugin-ok);
+}
+
+.nm-toast-warn {
+  background: color-mix(in srgb, var(--plugin-warn) 10%, var(--plugin-surface));
+  color: var(--plugin-warn);
+}

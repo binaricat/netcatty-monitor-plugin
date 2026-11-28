@@ -1,12 +1,8 @@
 import { DISK_IO_ASSIGNMENT, PARTITION_IO_ASSIGNMENT } from './disks';
 import { GPU_ASSIGNMENT, THERMAL_ASSIGNMENT } from './gpu';
+import type { LogPriorityFilter, MonitorOsFamily, SystemLogSource } from './types';
 
 export const DROPBEAR_MAX_COMMAND_BYTES = 8192;
-
-export function withPosixRemoteWatchdog(command: string, timeoutMs = 10_000): string {
-  const sec = Math.max(2, Math.min(30, Math.ceil(timeoutMs / 1000)));
-  return `( ${command} ) & pid=$!; ( sleep ${sec}; kill -9 $pid 2>/dev/null ) & wpid=$!; wait $pid; rc=$?; kill $wpid 2>/dev/null; exit $rc`;
-}
 
 const LINUX_DISK_AWK = String.raw`awk '
   $0 == "__NETCATTY_DF__" { in_df = 1; next }
@@ -28,9 +24,11 @@ const LINUX_DISK_AWK = String.raw`awk '
   NF > 0 {
     source = $1;
     if (has_type) {
-      filesystem_type = $2; total_kb = $3; used_kb = $4; percent = $6; mount_point = $7;
+      filesystem_type = $2; total_kb = $3; used_kb = $4; percent = $6;
+      mount_point = $7; for (i = 8; i <= NF; i++) mount_point = mount_point " " $i;
     } else {
-      filesystem_type = ""; total_kb = $2; used_kb = $3; percent = $5; mount_point = $6;
+      filesystem_type = ""; total_kb = $2; used_kb = $3; percent = $5;
+      mount_point = $6; for (i = 7; i <= NF; i++) mount_point = mount_point " " $i;
     }
     if ((filesystem_type == "" || filesystem_type == "-") && (mount_point in mount_filesystem_types)) {
       filesystem_type = mount_filesystem_types[mount_point];
@@ -65,77 +63,68 @@ const LINUX_DISK_AWK = String.raw`awk '
 
 /**
  * Primary multi-OS stats command (Linux + macOS + FreeBSD/OpenBSD/NetBSD).
- * Collects deep Linux telemetry (full CPU breakdown, ctxt/intr/procs, Active/Slab mem,
- * PSI cpu/mem/io, net bytes+pps+errs+drops, TCP retransmits, disk I/O + IOPS + %util + qdepth,
- * open FDs, active users, pending reboot, thermals) while staying strictly < 8192 bytes!
+ * Stays strictly < 8192 bytes for Dropbear / host-exec compatibility.
  */
 export function buildPrimaryStatsCommand(): string {
   const linux = [
-    `cores=$(nproc 2>/dev/null || grep -c "^processor" /proc/cpuinfo 2>/dev/null || echo 1)`,
-    // CPURAW: total idle iowait steal user system | CPUEXTRA: ctxt intr run blk | PERCORERAW: t:i,...
-    `eval $(awk '/^cpu /{t=0;for(i=2;i<=NF;i++)t+=$i;u=$2+$3;s=$4+$7+$8;printf "cpuraw=\"%d %d %d %d %d %d\";",t,$5,($6+0),($9+0),u,s} /^cpu[0-9]/{t=0;for(i=2;i<=NF;i++)t+=$i;pc=pc t ":" $5 ","} /^ctxt /{cx=$2} /^intr /{ir=$2} /^procs_running /{pr=$2} /^procs_blocked /{pb=$2} END{sub(/,$/,"",pc);printf "percoreraw=\"%s\";cpuextra=\"%s %s %s %s\"",pc,cx,ir,pr,pb}' /proc/stat 2>/dev/null)`,
-    // MEMINFO: total free buf cached swapTotal swapFree active slab (all MiB)
-    `meminfo=$(awk '/^MemTotal:/{t=$2} /^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} /^SReclaimable:/{s=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2} /^Active:/{ac=$2} /^Slab:/{sl=$2} END{printf "%d %d %d %d %d %d %d %d",t/1024,f/1024,b/1024,(c+s)/1024,st/1024,sf/1024,ac/1024,sl/1024}' /proc/meminfo 2>/dev/null)`,
-    // PSI: cpuSome10,cpuSome60,memSome10,memSome60,memFull10,ioSome10,ioSome60,ioFull10
-    `psi=$(if [ -r /proc/pressure/cpu ]; then awk 'function g(s,k,a){if(match(s,k"=[0-9.]+")){return substr(s,RSTART+length(k)+1,RLENGTH-length(k)-1)}return ""} FILENAME~/cpu$/&&/^some/{cs10=g($0,"avg10");cs60=g($0,"avg60")} FILENAME~/memory$/&&/^some/{ms10=g($0,"avg10");ms60=g($0,"avg60")} FILENAME~/memory$/&&/^full/{mf10=g($0,"avg10")} FILENAME~/io$/&&/^some/{is10=g($0,"avg10");is60=g($0,"avg60")} FILENAME~/io$/&&/^full/{if10=g($0,"avg10")} END{printf "%s,%s,%s,%s,%s,%s,%s,%s",cs10,cs60,ms10,ms60,mf10,is10,is60,if10}' /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io 2>/dev/null; fi)`,
-    // NET: iface:rxB:txB:rxPkt:txPkt:rxErr:rxDrop:txErr:txDrop
-    `net=$(awk 'NR>2{gsub(/^[ \t]+/,"");split($0,a,":");n=a[1];if(n!="lo"&&n!~/^(veth|docker|br-)/){split(a[2],b);printf "%s:%s:%s:%s:%s:%s:%s:%s:%s,",n,b[1],b[9],b[2],b[10],b[3],b[4],b[11],b[12]}}' /proc/net/dev 2>/dev/null | sed 's/,$//')`,
-    `tcpretrans=$(awk '/^Tcp:/{if(h){print $13;exit}h=1}' /proc/net/snmp 2>/dev/null)`,
-    `fdnr=$(awk '{printf "%s:%s",$1,$3}' /proc/sys/fs/file-nr 2>/dev/null)`,
-    `users=$(who 2>/dev/null | wc -l | tr -d ' ')`,
-    `reboot=$([ -f /var/run/reboot-required ] && echo 1 || echo 0)`,
-    `hv=$(hostname 2>/dev/null || uname -n 2>/dev/null)`,
-    `osn=$(awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2);print $2;exit}' /etc/os-release 2>/dev/null || uname -s 2>/dev/null)`,
-    `kn=$(uname -r 2>/dev/null)`,
-    `up=$(awk '{printf "%.0f",$1}' /proc/uptime 2>/dev/null)`,
-    `la=$(awk '{print $1" "$2" "$3}' /proc/loadavg 2>/dev/null)`,
+    `c=$(nproc||grep -c ^processor /proc/cpuinfo||echo 1)`,
+    `eval $(awk '/^cpu /{t=0;for(i=2;i<=NF;i++)t+=$i;u=$2+$3;s=$4+$7+$8;printf "cr=\\"%d %d %d %d %d %d\\";",t,$5,$6+0,$9+0,u,s}/^cpu[0-9]/{t=0;for(i=2;i<=NF;i++)t+=$i;pc=pc t":"$5","}/^ctxt /{cx=$2}/^intr /{ir=$2}/^procs_running /{pr=$2}/^procs_blocked /{pb=$2}END{sub(/,$/,"",pc);printf "pcr=\\"%s\\";ce=\\"%s %s %s %s\\"",pc,cx,ir,pr,pb}' /proc/stat)`,
+    `mi=$(awk 'BEGIN{ma=-1}/^MemTotal:/{t=$2}/^MemFree:/{f=$2}/^MemAvailable:/{ma=$2}/^Buffers:/{b=$2}/^Cached:/{c=$2}/^SReclaimable:/{s=$2}/^SwapTotal:/{st=$2}/^SwapFree:/{sf=$2}/^Active:/{ac=$2}/^Slab:/{sl=$2}END{printf "%d %d %d %d %d %d %d %d %d",t/1024,f/1024,b/1024,(c+s)/1024,st/1024,sf/1024,ac/1024,sl/1024,(ma>=0?int(ma/1024):-1)}' /proc/meminfo)`,
+    `ps=$([ -r /proc/pressure/cpu ]&&awk 'function g(s,k){return match(s,k"=[0-9.]+")?substr(s,RSTART+length(k)+1,RLENGTH-length(k)-1):""}FILENAME~/cpu$/&&/^some/{a=g($0,"avg10");b=g($0,"avg60")}FILENAME~/memory$/&&/^some/{c=g($0,"avg10");d=g($0,"avg60")}FILENAME~/memory$/&&/^full/{e=g($0,"avg10")}FILENAME~/io$/&&/^some/{f=g($0,"avg10");h=g($0,"avg60")}FILENAME~/io$/&&/^full/{j=g($0,"avg10")}END{printf "%s,%s,%s,%s,%s,%s,%s,%s",a,b,c,d,e,f,h,j}' /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io)`,
+    `nt=$(awk 'NR>2{gsub(/^[ \t]+/,"");split($0,a,":");n=a[1];if(n!="lo"&&n!~/^(veth|docker|br-)/){split(a[2],b);o=o n":"b[1]":"b[9]":"b[2]":"b[10]":"b[3]":"b[4]":"b[11]":"b[12]","}}END{sub(/,$/,"",o);printf "%s",o}' /proc/net/dev)`,
+    `tr=$(awk '/^Tcp:/{if(h){print $13;exit}h=1}' /proc/net/snmp)`,
+    `fd=$(awk '{printf "%s:%s",$1,$3}' /proc/sys/fs/file-nr)`,
+    `rb=$([ -f /var/run/reboot-required ]||[ -f /run/reboot-required ]&&echo 1||echo 0)`,
+    `osn=$(awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2);print $2;exit}' /etc/os-release||uname -s)`,
+    `up=$(awk '{printf "%.0f",$1}' /proc/uptime)`,
+    `la=$(awk '{print $1" "$2" "$3}' /proc/loadavg)`,
     DISK_IO_ASSIGNMENT,
     PARTITION_IO_ASSIGNMENT,
     THERMAL_ASSIGNMENT,
-    `echo "OSFAM:linux|CPURAW:$cpuraw|CPUEXTRA:$cpuextra|CORES:$cores|PERCORERAW:$percoreraw|MEMINFO:$meminfo|PSI:$psi|NET:$net|TCPRETRANS:$tcpretrans|DISKIO:$diskio|PARTITIONIO:$partitionio|DISKMOUNTS:$diskmounts|THERMALS:$thermals|FD:$fdnr|USERS:$users|REBOOT:$reboot|HOST:$hv|OS:$osn|KERNEL:$kn|UPTIME:$up|LOAD:$la"`,
-  ].join('; ');
+    `echo "OSFAM:linux|CPURAW:$cr|CPUEXTRA:$ce|CORES:$c|PERCORERAW:$pcr|MEMINFO:$mi|PSI:$ps|NET:$nt|TCPRETRANS:$tr|DISKIO:$diskio|PARTITIONIO:$partitionio|DISKMOUNTS:$diskmounts|THERMALS:$thermals|FD:$fd|USERS:$us|REBOOT:$rb|HOST:$hv|OS:$osn|KERNEL:$kn|UPTIME:$up|LOAD:$la"`,
+  ].join(';');
 
   const macos = [
-    `cores=$(sysctl -n hw.logicalcpu 2>/dev/null || echo 1)`,
-    `psize=$(sysctl -n hw.pagesize 2>/dev/null || echo 4096)`,
-    `msize=$(sysctl -n hw.memsize 2>/dev/null || echo 0)`,
-    `cpupct=$(ps -A -o %cpu= 2>/dev/null | awk -v c="$cores" '{s+=$1} END{if(c<=0)c=1;s=s/c;if(s<0)s=0;if(s>100)s=100;printf "%.0f",s}')`,
-    `vmmem=$(vm_stat 2>/dev/null | awk -v ps="$psize" '/^Pages free:/{gsub(/[^0-9]/,"",$NF);f=$NF+0} /^Pages speculative:/{gsub(/[^0-9]/,"",$NF);sp=$NF+0} /^Pages inactive:/{gsub(/[^0-9]/,"",$NF);ia=$NF+0} /^Pages purgeable:/{gsub(/[^0-9]/,"",$NF);pg=$NF+0} END{printf "%d %d",int((f+sp)*ps/1048576),int((ia+pg)*ps/1048576)}')`,
-    `mt=$(echo "$msize" | awk '{printf "%d",$1/1048576}')`,
-    `mf=$(echo "$vmmem" | awk '{print $1}')`,
-    `mc=$(echo "$vmmem" | awk '{print $2}')`,
-    `sw=$(sysctl vm.swapusage 2>/dev/null | awk '{for(i=1;i<=NF;i++){if($i=="total"&&$(i+1)=="="){v=$(i+2);m=(v~/G/?1024:1);gsub(/[MmGg]/,"",v);st=v*m}if($i=="used"&&$(i+1)=="="){v=$(i+2);m=(v~/G/?1024:1);gsub(/[MmGg]/,"",v);su=v*m}}} END{printf "%.0f %.0f",st+0,(st-su>0?st-su:0)}')`,
-    `disks=$({ mount 2>/dev/null; printf "__NETCATTY_DF__\\n"; df -kP 2>/dev/null; } | awk '$0=="__NETCATTY_DF__"{d=1;next} !d{if(index($1,"/dev/disk")==1&&(index($0,"(apfs,")||index($0,"(apfs)"))){k=$1;sub(/s[0-9].*$/,"",k);cap[$1]="apfs:" k}next} $1=="Filesystem"{next} index($1,"/dev/")==1{m=$6;if(m=="/"||index(m,"/Volumes/")==1){t=$2/1048576;k=(($1 in cap)?cap[$1]:$1);if(k~/^apfs:/){u=($2-$4)/1048576;p=(t>0?int(u*100/t+0.5):0)}else{u=$3/1048576;p=$5;gsub(/%/,"",p)}printf "%s:%.6f:%.6f:%s:%s,",m,u,t,p,k}}' | sed 's/,$//')`,
-    `net=$(netstat -ibn 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++){if($i=="Ibytes")ib=i;if($i=="Obytes")ob=i}next} ib&&ob&&$1~/^[[:alpha:]]/&&$1!~/^lo/&&$0~/<Link#/{n=$1;gsub(/[*]/,"",n);rx=$(ib)+0;tx=$(ob)+0;if(rx>0||tx>0)seen[n]=rx ":" tx} END{for(n in seen)printf "%s:%s,",n,seen[n]}' | sed 's/,$//')`,
-    `hv=$(hostname 2>/dev/null || uname -n 2>/dev/null)`,
-    `osn=$(printf "%s %s" "$(sw_vers -productName 2>/dev/null)" "$(sw_vers -productVersion 2>/dev/null)" | sed 's/[[:space:]]*$//')`,
-    `kn=$(uname -r 2>/dev/null)`,
-    `bs=$(sysctl -n kern.boottime 2>/dev/null | awk -F'[ ,]+' '{for(i=1;i<=NF;i++)if($i=="sec"){print $(i+2);exit}}')`,
-    `up=$(awk -v n="$(date +%s 2>/dev/null || echo 0)" -v b="$bs" 'BEGIN{if(n>0&&b>0)printf "%.0f",n-b}')`,
-    `la=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1" "$2" "$3}')`,
-    `users=$(who 2>/dev/null | wc -l | tr -d ' ')`,
-    `echo "OSFAM:macos|CPU:$cpupct|CORES:$cores|MEMINFO:$mt $mf 0 $mc $sw|DISKS:$disks|NET:$net|USERS:$users|HOST:$hv|OS:$osn|KERNEL:$kn|UPTIME:$up|LOAD:$la"`,
-  ].join('; ');
+    `c=$(sysctl -n hw.logicalcpu||echo 1)`,
+    `ps=$(sysctl -n hw.pagesize||echo 4096)`,
+    `ms=$(sysctl -n hw.memsize||echo 0)`,
+    `cb=$(top -l 2 -n 0 -s 0|awk '/CPU usage:/{u=$3;s=$5;id=$7}END{gsub(/%/,"",u);gsub(/%/,"",s);gsub(/%/,"",id);if(id!="")printf "%.1f %.1f %.1f",u+0,s+0,id+0}')`,
+    `cp=$([ -n "$cb" ]&&echo "$cb"|awk '{v=100-$3;if(v<0)v=0;if(v>100)v=100;printf "%.1f",v}'||{ iostat -c 2 -w 1|awk 'END{if(NF>=3){v=100-$NF;if(v<0)v=0;if(v>100)v=100;printf "%.1f",v}}'; })`,
+    `vm=$(vm_stat|awk -v p="$ps" '/^Pages free:/{gsub(/[^0-9]/,"",$NF);f=$NF+0}/^Pages speculative:/{gsub(/[^0-9]/,"",$NF);sp=$NF+0}/^Pages inactive:/{gsub(/[^0-9]/,"",$NF);ia=$NF+0}/^Pages purgeable:/{gsub(/[^0-9]/,"",$NF);pg=$NF+0}END{printf "%d 0 %d",int((f+sp)*p/1048576),int((ia+pg)*p/1048576)}')`,
+    `mt=$(awk -v m="$ms" 'BEGIN{printf "%d",m/1048576}')`,
+    `sw=$(sysctl vm.swapusage|awk '{for(i=1;i<=NF;i++){if($i=="total"&&$(i+1)=="="){v=$(i+2);m=(v~/G/?1024:1);gsub(/[MmGg]/,"",v);st=v*m}if($i=="used"&&$(i+1)=="="){v=$(i+2);m=(v~/G/?1024:1);gsub(/[MmGg]/,"",v);su=v*m}}}END{printf "%.0f %.0f",st+0,(st-su>0?st-su:0)}')`,
+    `dk=$({ mount;printf "__DF__\\n";df -kP; }|awk '$0=="__DF__"{d=1;next}!d{if(index($1,"/dev/disk")==1&&(index($0,"(apfs,")||index($0,"(apfs)"))){k=$1;sub(/s[0-9].*$/,"",k);cap[$1]="apfs:"k}next}$1=="Filesystem"{next}index($1,"/dev/")==1{m=$6;for(i=7;i<=NF;i++)m=m" "$i;if(m~/^\\/Volumes\\/(Recovery|Preboot|VM|Update)(\\/|$)/)next;if(m=="/"||index(m,"/Volumes/")==1){t=$2/1048576;k=($1 in cap)?cap[$1]:$1;if(k~/^apfs:/){u=($2-$4)/1048576;p=t>0?int(u*100/t+0.5):0}else{u=$3/1048576;p=$5;gsub(/%/,"",p)}o=o sprintf("%s:%.6f:%.6f:%s:%s,",m,u,t,p,k)}}END{sub(/,$/,"",o);printf "%s",o}')`,
+    `nt=$(netstat -ibn|awk '$0~/<Link#/&&$1~/^[[:alpha:]]/{n=$1;gsub(/[*]/,"",n);if(n~/^(lo|awdl|llw|utun|bridge|vmenet|gif|stf|anpi|ap|XHC|nan|pktap)/)next;ib=$(NF-4)+0;ob=$(NF-1)+0;ip=$(NF-6)+0;op=$(NF-3)+0;if(ib>0||ob>0||ip>0||op>0)s[n]=ib":"ob":"ip":"op":"($(NF-5)+0)":0:"($(NF-2)+0)":"($NF+0)}END{for(n in s)o=o n":"s[n]",";sub(/,$/,"",o);printf "%s",o}')`,
+    `ts=$(date +%s||echo 0)`,
+    `mio=$(iostat -I -d -K -c 1|awk -v t="$ts" 'NR==3{for(i=2;i<=NF;i+=3){x+=$i;k+=$(i+1)}if(t+0>0&&(k+0>0||x+0>0))printf "%s;%.3f:%.0f",t,k,x}')`,
+    `fd=$(printf "%s:%s" "$(sysctl -n kern.num_files)" "$(sysctl -n kern.maxfiles)")`,
+    `osn="$(sw_vers -productName) $(sw_vers -productVersion)"`,
+    `bs=$(sysctl -n kern.boottime|awk -F'[ ,]+' '{for(i=1;i<=NF;i++)if($i=="sec"){print $(i+2);exit}}')`,
+    `up=$(awk -v n="$ts" -v b="$bs" 'BEGIN{if(n>0&&b>0)printf "%.0f",n-b}')`,
+    `la=$(sysctl -n vm.loadavg|tr -d '{}'|awk '{print $1" "$2" "$3}')`,
+    `echo "OSFAM:macos|CPU:$cp|CPUBREAK:$cb|CORES:$c|MEMINFO:$mt $vm $sw|DISKS:$dk|MACIO:$mio|NET:$nt|FD:$fd|USERS:$us|HOST:$hv|OS:$osn|KERNEL:$kn|UPTIME:$up|LOAD:$la"`,
+  ].join(';');
 
   const bsd = [
-    `cores=$(sysctl -n hw.ncpu 2>/dev/null || echo 1)`,
-    `cpupct=$(ps -axo %cpu= 2>/dev/null | awk -v c="$cores" '{s+=$1} END{if(c<=0)c=1;s=s/c;if(s<0)s=0;if(s>100)s=100;printf "%.0f",s}')`,
-    `mt=$(sysctl -n hw.physmem 2>/dev/null | awk '{printf "%d",$1/1048576}' || echo 0)`,
-    `psize=$(sysctl -n hw.pagesize 2>/dev/null || echo 4096)`,
-    `mf=$(awk -v p="$(sysctl -n vm.stats.vm.v_free_count 2>/dev/null || echo 0)" -v ps="$psize" 'BEGIN{printf "%d",p*ps/1048576}')`,
-    `mc=$(awk -v p="$(sysctl -n vm.stats.vm.v_inactive_count 2>/dev/null || echo 0)" -v ps="$psize" 'BEGIN{printf "%d",p*ps/1048576}')`,
-    `disks=$(df -kP 2>/dev/null | awk '$1!="Filesystem"&&$1!~/^(devfs|tmpfs|procfs|fdescfs)$/{t=$2/1048576;u=$3/1048576;p=$5;gsub(/%/,"",p);if(t>0)printf "%s:%.6f:%.6f:%s:%s,",$6,u,t,p,$1}' | sed 's/,$//')`,
-    `net=$(netstat -ibn 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++){if($i=="Ibytes")ib=i;if($i=="Obytes")ob=i}next} ib&&ob&&$1!~/^lo/&&$0~/<Link#/{n=$1;gsub(/[*]/,"",n);seen[n]=($(ib)+0)":"($(ob)+0)} END{for(n in seen)printf "%s:%s,",n,seen[n]}' | sed 's/,$//')`,
-    `hv=$(hostname 2>/dev/null || uname -n 2>/dev/null)`,
-    `osn=$(uname -sr 2>/dev/null || echo BSD)`,
-    `kn=$(uname -r 2>/dev/null)`,
-    `bs=$(sysctl -n kern.boottime 2>/dev/null | awk -F'[ ,]+' '{for(i=1;i<=NF;i++)if($i=="sec"){print $(i+2);exit}}')`,
-    `up=$(awk -v n="$(date +%s 2>/dev/null || echo 0)" -v b="$bs" 'BEGIN{if(n>0&&b>0)printf "%.0f",n-b}')`,
-    `la=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1" "$2" "$3}')`,
-    `echo "OSFAM:freebsd|CPU:$cpupct|CORES:$cores|MEMINFO:$mt $mf 0 $mc 0 0|DISKS:$disks|NET:$net|HOST:$hv|OS:$osn|KERNEL:$kn|UPTIME:$up|LOAD:$la"`,
-  ].join('; ');
+    `of=$(printf "%s" "$ostype"|tr A-Z a-z)`,
+    `c=$(sysctl -n hw.ncpu||echo 1)`,
+    `cp=$(ps -axo %cpu=|awk -v c="$c" '{s+=$1}END{if(c<=0)c=1;s/=c;if(s<0)s=0;if(s>100)s=100;printf "%.1f",s}')`,
+    `mt=$(sysctl -n hw.physmem|awk '{printf "%d",$1/1048576}'||echo 0)`,
+    `ps=$(sysctl -n hw.pagesize||echo 4096)`,
+    `vf=$(sysctl -n vm.stats.vm.v_free_count||echo "")`,
+    `if [ -n "$vf" ];then mf=$(awk -v p="$vf" -v s="$ps" 'BEGIN{printf "%d",p*s/1048576}');mc=$(awk -v p="$(sysctl -n vm.stats.vm.v_inactive_count||echo 0)" -v s="$ps" 'BEGIN{printf "%d",p*s/1048576}');else mf=$(vmstat|awk 'NR==3{v=$5;u=substr(v,length(v),1);gsub(/[^0-9.]/,"",v);if(u=="G")m=v*1024;else if(u=="M")m=v;else m=v/1024;printf "%d",m}'||echo 0);mc=0;fi`,
+    `sw=$(command -v swapinfo >/dev/null&&swapinfo -k|awk 'NR>1{t+=$2;u+=$3}END{printf "%d %d",t/1024,(t-u>0?(t-u)/1024:0)}'||echo "0 0")`,
+    `dk=$(df -kP|awk '$1!="Filesystem"&&$1!~/^(devfs|tmpfs|procfs|fdescfs)$/{t=$2/1048576;u=$3/1048576;p=$5;gsub(/%/,"",p);m=$6;for(i=7;i<=NF;i++)m=m" "$i;if(t>0)o=o sprintf("%s:%.6f:%.6f:%s:%s,",m,u,t,p,$1)}END{sub(/,$/,"",o);printf "%s",o}')`,
+    `nt=$(netstat -ibn|awk 'NR==1{hn=NF;for(i=1;i<=NF;i++){if($i=="Ipkts")ip=i;if($i=="Ierrs")ie=i;if($i=="Idrop")id=i;if($i=="Ibytes")ib=i;if($i=="Opkts")op=i;if($i=="Oerrs")oe=i;if($i=="Obytes")ob=i;if($i=="Drop"||$i=="Coll")od=i}next}ib&&ob&&$0~/<Link#/&&$1!~/^lo/{d=hn-NF;n=$1;gsub(/[*]/,"",n);rv=$(ib-d)+0;tv=$(ob-d)+0;if(rv>0||tv>0)s[n]=rv":"tv":"(ip?$(ip-d)+0:0)":"(op?$(op-d)+0:0)":"(ie?$(ie-d)+0:0)":"(id?$(id-d)+0:0)":"(oe?$(oe-d)+0:0)":"(od?$(od-d)+0:0)}END{for(n in s)o=o n":"s[n]",";sub(/,$/,"",o);printf "%s",o}')`,
+    `fd=$(printf "%s:%s" "$(sysctl -n kern.openfiles)" "$(sysctl -n kern.maxfiles)")`,
+    `osn=$(uname -sr||echo BSD)`,
+    `bs=$(sysctl -n kern.boottime|awk '{if($0~/^[0-9]+$/){print $1;exit}for(i=1;i<=NF;i++)if($i=="sec"){v=$(i+2);gsub(/[^0-9]/,"",v);print v;exit}}')`,
+    `up=$(awk -v n="$(date +%s||echo 0)" -v b="$bs" 'BEGIN{if(n>0&&b>0)printf "%.0f",n-b}')`,
+    `la=$(sysctl -n vm.loadavg|tr -d '{}'|awk '{print $1" "$2" "$3}')`,
+    `echo "OSFAM:$of|CPU:$cp|CORES:$c|MEMINFO:$mt $mf 0 $mc $sw|DISKS:$dk|NET:$nt|FD:$fd|USERS:$us|HOST:$hv|OS:$osn|KERNEL:$kn|UPTIME:$up|LOAD:$la"`,
+  ].join(';');
 
-  return `ostype=$(uname -s 2>/dev/null || echo Unknown); if [ "$ostype" = "Linux" ]; then ${linux}; elif [ "$ostype" = "Darwin" ]; then ${macos}; elif [ "$ostype" = "FreeBSD" ] || [ "$ostype" = "OpenBSD" ] || [ "$ostype" = "NetBSD" ]; then ${bsd}; else echo "UNSUPPORTED_OS:$ostype"; fi`;
+  return `{ ostype=$(uname -s||echo Unknown);hv=$(hostname||uname -n);kn=$(uname -r);us=$(who|wc -l|tr -d ' ');if [ "$ostype" = "Linux" ];then ${linux};elif [ "$ostype" = "Darwin" ];then ${macos};elif [ "$ostype" = "FreeBSD" ]||[ "$ostype" = "OpenBSD" ]||[ "$ostype" = "NetBSD" ];then ${bsd};else echo "UNSUPPORTED_OS:$ostype";fi; } 2>/dev/null`;
 }
 
 /**
@@ -144,7 +133,7 @@ export function buildPrimaryStatsCommand(): string {
 export function buildLinuxDiskCommand(): string {
   const diskTable = `{ LC_ALL=C mount 2>/dev/null; printf "%s\\n" "__NETCATTY_DF__"; LC_ALL=C df -kPT 2>/dev/null || LC_ALL=C df -kP 2>/dev/null; }`;
   const diskRoot = `{ LC_ALL=C mount 2>/dev/null; printf "%s\\n" "__NETCATTY_DF__"; LC_ALL=C df -kPT / 2>/dev/null || LC_ALL=C df -kP / 2>/dev/null; }`;
-  const inodesCmd = `inodes=$(LC_ALL=C df -iP 2>/dev/null | awk 'NR>1 && $2 ~ /^[0-9]+$/ && $2+0 > 0 {p=$5; gsub(/%/,"",p); if(p!~/^[0-9]+$/) p=int($3*100/$2+0.5); printf "%s:%s:%s:%s,", $6, $3, $2, p}' | sed 's/,$//')`;
+  const inodesCmd = `inodes=$( (LC_ALL=C df -iP 2>/dev/null || LC_ALL=C df -i 2>/dev/null) | awk 'NR>1 && $2 ~ /^[0-9]+$/ && $2+0 > 0 {p=$5; gsub(/%/,"",p); if(p!~/^[0-9]+$/) p=int($3*100/$2+0.5); m=$6; for(i=7;i<=NF;i++) m=m " " $i; printf "%s:%s:%s:%s,", m, $3, $2, p}' | sed 's/,$//')`;
   return [
     `disks=$( { ${diskTable}; } | ${LINUX_DISK_AWK} | sed 's/,$//' )`,
     `[ -n "$disks" ] || disks=$( { ${diskRoot}; } | ${LINUX_DISK_AWK} | sed 's/,$//' )`,
@@ -162,76 +151,164 @@ export function buildWindowsStatsCommand(): string {
     `$os=Get-CimInstance Win32_OperatingSystem`,
     `$cs=Get-CimInstance Win32_ComputerSystem`,
     `$cpu=(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average`,
+    `$cpuStr=if($null -ne $cpu){[string][math]::Round([double]$cpu,1)}else{''}`,
     `$cores=[int]$cs.NumberOfLogicalProcessors`,
     `$mt=[int]([math]::Round($os.TotalVisibleMemorySize/1024))`,
     `$mf=[int]([math]::Round($os.FreePhysicalMemory/1024))`,
     `$up=[int]((Get-Date)-$os.LastBootUpTime).TotalSeconds`,
     `$disks=(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object { $t=[math]::Round($_.Size/1GB,4); $u=[math]::Round(($_.Size-$_.FreeSpace)/1GB,4); $p=if($_.Size -gt 0){[int][math]::Round(($_.Size-$_.FreeSpace)*100/$_.Size)}else{0}; "$($_.DeviceID):$($u):$($t):$($p):$($_.FileSystem)" }) -join ','`,
-    `Write-Output ("OSFAM:windows|CPU:{0}|CORES:{1}|MEMINFO:{2} {3} 0 0 0 0|DISKS:{4}|HOST:{5}|OS:{6}|KERNEL:{7}|UPTIME:{8}" -f ([int]$cpu),$cores,$mt,$mf,$disks,$env:COMPUTERNAME,$os.Caption,$os.Version,$up)`,
+    `Write-Output ("OSFAM:windows|CPU:{0}|CORES:{1}|MEMINFO:{2} {3} 0 0 0 0|DISKS:{4}|HOST:{5}|OS:{6}|KERNEL:{7}|UPTIME:{8}" -f $cpuStr,$cores,$mt,$mf,$disks,$env:COMPUTERNAME,$os.Caption,$os.Version,$up)`,
   ].join('; ');
   return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
 }
 
-export function buildProcessesCommand(limit = 150): string {
+export function buildWindowsProcessesCommand(limit = 150): string {
+  const safeLimit = Math.max(20, Math.min(300, Math.trunc(limit)));
+  const ps = [
+    `Write-Output '__NC_PS_WIN__'`,
+    `$tot=(Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize`,
+    `Get-Process | Sort-Object -Property CPU -Descending | Select-Object -First ${safeLimit} | ForEach-Object { $rss=[int]($_.WorkingSet64/1024); $mp=if($tot -gt 0){[math]::Round($rss*100/$tot,1)}else{0}; $cpu=if($null -ne $_.CPU){[math]::Round($_.CPU,1)}else{0}; $cmd=if($_.Path){$_.Path}else{$_.ProcessName}; "{0}\`t{1}\`t{2}\`t{3}\`t{4}\`t{5}\`t{6}\`t{7}" -f $_.Id,'-', $cpu, $mp, $rss, 'R', '-', $cmd }`,
+  ].join('; ');
+  return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
+}
+
+export function buildProcessesCommand(limit = 150, osFamily?: MonitorOsFamily): string {
+  if (osFamily === 'windows') return buildWindowsProcessesCommand(limit);
   const safeLimit = Math.max(20, Math.min(300, Math.trunc(limit)));
   return [
     `ostype=$(uname -s 2>/dev/null || echo "Linux")`,
-    `if [ "$ostype" = "Darwin" ]; then ps -axo pid=,user=,%cpu=,%mem=,rss=,state=,etime=,command= 2>/dev/null | sort -k3 -rn | head -n ${safeLimit};`,
-    `elif ps -eo pid=,user=,%cpu=,%mem=,rss=,stat=,etime=,args= --sort=-%cpu >/dev/null 2>&1; then ps -eo pid=,user=,%cpu=,%mem=,rss=,stat=,etime=,args= --sort=-%cpu 2>/dev/null | head -n ${safeLimit};`,
-    `else ps -eo pid=,user=,%cpu=,%mem=,rss=,stat=,etime=,args= 2>/dev/null | sort -k3 -rn | head -n ${safeLimit}; fi`,
-  ].join(' ');
+    `if [ "$ostype" = "Darwin" ]; then ps -axo pid=,user=,%cpu=,%mem=,rss=,state=,etime=,command= 2>/dev/null | sort -k3 -rn | head -n ${safeLimit}; elif ps -eo pid=,user=,%cpu=,%mem=,rss=,stat=,etime=,args= --sort=-%cpu >/dev/null 2>&1; then ps -eo pid=,user=,%cpu=,%mem=,rss=,stat=,etime=,args= --sort=-%cpu 2>/dev/null | head -n ${safeLimit}; elif ps -eo pid=,user=,%cpu=,%mem=,rss=,stat=,etime=,args= >/dev/null 2>&1; then ps -eo pid=,user=,%cpu=,%mem=,rss=,stat=,etime=,args= 2>/dev/null | sort -k3 -rn | head -n ${safeLimit}; else echo "__NC_PS_BUSYBOX__"; ps -o pid,user,rss,stat,args 2>/dev/null | tail -n +2 | head -n ${safeLimit}; fi`,
+  ].join('; ');
 }
 
-export function buildServicesAndContainersCommand(): string {
+export function buildWindowsServicesCommand(): string {
+  const ps = [
+    `Write-Output '__NC_WINSVC__'`,
+    `Get-Service | Select-Object -First 200 | ForEach-Object { "{0}\`t{1}\`t{2}\`t{3}" -f $_.Name,$_.StartType,$_.Status,$_.DisplayName }`,
+  ].join('; ');
+  return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
+}
+
+export function buildServicesAndContainersCommand(osFamily?: MonitorOsFamily): string {
+  if (osFamily === 'windows') return buildWindowsServicesCommand();
   return [
+    `ostype=$(uname -s 2>/dev/null || echo "Linux")`,
     `echo "__NC_SYSTEMD__"`,
     `if command -v systemctl >/dev/null 2>&1; then LC_ALL=C systemctl list-units --type=service --all --no-pager --no-legend --plain 2>/dev/null | head -n 200; fi`,
+    `echo "__NC_LAUNCHD__"`,
+    `if [ "$ostype" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; then launchctl list 2>/dev/null | tail -n +2 | head -n 200; fi`,
+    `echo "__NC_OPENRC__"`,
+    `if ! command -v systemctl >/dev/null 2>&1 && command -v rc-status >/dev/null 2>&1; then LC_ALL=C rc-status -a 2>/dev/null | head -n 200; fi`,
+    `echo "__NC_BSDSVC__"`,
+    `if [ "$ostype" = "FreeBSD" ] && command -v service >/dev/null 2>&1; then service -e 2>/dev/null | head -n 200; fi`,
     `echo "__NC_DOCKER__"`,
     `if command -v docker >/dev/null 2>&1; then docker ps -a --no-trunc --format '{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}' 2>/dev/null | head -n 100; fi`,
+    `echo "__NC_DOCKER_STATS__"`,
+    `if command -v docker >/dev/null 2>&1; then docker stats --no-stream --no-trunc --format '{{.ID}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}' 2>/dev/null | head -n 100; fi`,
     `echo "__NC_PODMAN__"`,
     `if command -v podman >/dev/null 2>&1; then podman ps -a --no-trunc --format '{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}' 2>/dev/null | head -n 100; fi`,
+    `echo "__NC_PODMAN_STATS__"`,
+    `if command -v podman >/dev/null 2>&1; then podman stats --no-stream --no-trunc --format '{{.ID}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}' 2>/dev/null | head -n 100; fi`,
   ].join('; ');
 }
 
-export function buildPortsCommand(): string {
-  return [
-    `echo "__NC_PORTS__"`,
-    `if command -v ss >/dev/null 2>&1; then LC_ALL=C ss -tulnpH 2>/dev/null || LC_ALL=C ss -tulnH 2>/dev/null;`,
-    `elif command -v netstat >/dev/null 2>&1; then LC_ALL=C netstat -tulnp 2>/dev/null || LC_ALL=C netstat -an 2>/dev/null | head -n 150;`,
-    `elif command -v lsof >/dev/null 2>&1; then LC_ALL=C lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | head -n 150; fi`,
-    `echo "__NC_SOCKSUMMARY__"`,
-    `if command -v ss >/dev/null 2>&1; then LC_ALL=C ss -tanH 2>/dev/null | awk '{c[$1]++} END{for(k in c) printf "%s:%d\\n",k,c[k]}'; fi`,
+export function buildWindowsPortsCommand(): string {
+  const ps = [
+    `Write-Output '__NC_PORTS_WIN__'`,
+    `$procs=@{}; Get-Process | ForEach-Object { $procs[$_.Id]=$_.ProcessName }`,
+    `Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object -First 150 | ForEach-Object { "{0}\`t{1}\`t{2}\`t{3}\`t{4}\`t{5}\`t{6}" -f 'tcp','LISTEN',$_.LocalAddress,$_.LocalPort,'*',($procs[$_.OwningProcess] -as [string]),$_.OwningProcess }`,
+    `Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Select-Object -First 80 | ForEach-Object { "{0}\`t{1}\`t{2}\`t{3}\`t{4}\`t{5}\`t{6}" -f 'udp','UNCONN',$_.LocalAddress,$_.LocalPort,'*',($procs[$_.OwningProcess] -as [string]),$_.OwningProcess }`,
+    `Write-Output '__NC_SOCKSUMMARY__'`,
+    `Get-NetTCPConnection -ErrorAction SilentlyContinue | Group-Object -Property State | ForEach-Object { "{0}:{1}" -f $_.Name.ToUpper(),$_.Count }`,
   ].join('; ');
+  return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
+}
+
+export function buildPortsCommand(osFamily?: MonitorOsFamily): string {
+  if (osFamily === 'windows') return buildWindowsPortsCommand();
+  return [
+    `ostype=$(uname -s 2>/dev/null || echo "Linux")`,
+    `echo "__NC_PORTS__"`,
+    `if [ "$ostype" = "Darwin" ] && command -v lsof >/dev/null 2>&1; then LC_ALL=C lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | head -n 150; LC_ALL=C lsof -nP -iUDP 2>/dev/null | head -n 80; elif command -v ss >/dev/null 2>&1; then LC_ALL=C ss -tulnpH 2>/dev/null || LC_ALL=C ss -tulnp 2>/dev/null | tail -n +2 || LC_ALL=C ss -tulnH 2>/dev/null || LC_ALL=C ss -tuln 2>/dev/null | tail -n +2; elif command -v netstat >/dev/null 2>&1; then LC_ALL=C netstat -tulnp 2>/dev/null || LC_ALL=C netstat -an 2>/dev/null | head -n 150; elif command -v lsof >/dev/null 2>&1; then LC_ALL=C lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | head -n 150; fi`,
+    `echo "__NC_SOCKSUMMARY__"`,
+    `if [ "$ostype" = "Darwin" ] || [ "$ostype" = "FreeBSD" ] || [ "$ostype" = "OpenBSD" ] || [ "$ostype" = "NetBSD" ]; then LC_ALL=C netstat -an -p tcp 2>/dev/null | awk '/^tcp/{c[$NF]++} END{for(k in c) printf "%s:%d\\n",k,c[k]}'; elif command -v ss >/dev/null 2>&1; then (LC_ALL=C ss -tanH 2>/dev/null || LC_ALL=C ss -tan 2>/dev/null | tail -n +2) | awk '{c[$1]++} END{for(k in c) printf "%s:%d\\n",k,c[k]}'; elif command -v netstat >/dev/null 2>&1; then LC_ALL=C netstat -ant 2>/dev/null | awk 'NR>2 && /^tcp/{c[$NF]++} END{for(k in c) printf "%s:%d\\n",k,c[k]}'; fi`,
+  ].join('; ');
+}
+
+export function buildWindowsSystemAuditCommand(): string {
+  const ps = [
+    `Write-Output '__NC_FD__'`,
+    `Write-Output '__NC_REBOOT__'`,
+    `$rb=(Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending') -or (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired'); if($rb){'1'}else{'0'}`,
+    `Write-Output '__NC_WHO__'`,
+    `quser 2>$null | Select-Object -Skip 1`,
+    `Write-Output '__NC_LAST__'`,
+    `Write-Output '__NC_FAILEDAUTH__'`,
+    `Write-Output '__NC_UPDATES__'`,
+    `Write-Output '__NC_TIMERS__'`,
+    `Write-Output '__NC_CRON__'`,
+    `Write-Output '__NC_SMART__'`,
+    `Write-Output '__NC_IFACES__'`,
+    `Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { "{0}\`tUP\`t{1}/{2}" -f $_.InterfaceAlias,$_.IPAddress,$_.PrefixLength }`,
+  ].join('; ');
+  return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
 }
 
 /**
- * Active-tab System & Security Audit collector (open FDs, active logged-in users,
- * recent SSH logins, failed auth count, pending reboot).
+ * Active-tab System & Security Audit collector (on-demand only — NEVER run on 1s poll!).
+ * Includes FDs, multi-distro reboot check, logged-in users, recent logins, honest failed SSH auth,
+ * pending package updates, systemd timers + crontab inventory, optional non-sudo SMART health,
+ * and network interface IP summary.
  */
-export function buildSystemAuditCommand(): string {
+export function buildSystemAuditCommand(osFamily?: MonitorOsFamily): string {
+  if (osFamily === 'windows') return buildWindowsSystemAuditCommand();
   return [
+    `ostype=$(uname -s 2>/dev/null || echo "Linux")`,
     `echo "__NC_FD__"`,
-    `awk '{printf "%s:%s\\n",$1,$3}' /proc/sys/fs/file-nr 2>/dev/null || true`,
+    `if [ -r /proc/sys/fs/file-nr ]; then awk '{printf "%s:%s\\n",$1,$3}' /proc/sys/fs/file-nr 2>/dev/null; elif [ "$ostype" = "Darwin" ]; then printf "%s:%s\\n" "$(sysctl -n kern.num_files 2>/dev/null)" "$(sysctl -n kern.maxfiles 2>/dev/null)"; else printf "%s:%s\\n" "$(sysctl -n kern.openfiles 2>/dev/null)" "$(sysctl -n kern.maxfiles 2>/dev/null)"; fi`,
     `echo "__NC_REBOOT__"`,
-    `[ -f /var/run/reboot-required ] && echo 1 || echo 0`,
+    `if [ -f /var/run/reboot-required ] || [ -f /run/reboot-required ] || [ -f /run/reboot-needed ]; then echo 1; elif command -v needs-restarting >/dev/null 2>&1; then needs-restarting -r >/dev/null 2>&1 && echo 0 || echo 1; else echo 0; fi`,
     `echo "__NC_WHO__"`,
     `LC_ALL=C who 2>/dev/null | head -n 30 || true`,
     `echo "__NC_LAST__"`,
     `LC_ALL=C last -n 8 2>/dev/null | head -n 12 || true`,
     `echo "__NC_FAILEDAUTH__"`,
-    `if command -v journalctl >/dev/null 2>&1; then journalctl -u ssh -u sshd --since "24 hours ago" --no-pager 2>/dev/null | grep -cE "Failed password|Invalid user|authentication failure" || true; else echo ""; fi`,
+    `if command -v journalctl >/dev/null 2>&1; then jout=$(LC_ALL=C journalctl -u ssh -u sshd --since "24 hours ago" --no-pager 2>&1); jrc=$?; if [ "$jrc" -eq 0 ] && ! printf '%s\\n' "$jout" | grep -qiE "not seeing messages|Permission denied|No journal files"; then printf '%s\\n' "$jout" | grep -cE "Failed password|Invalid user|authentication failure" || true; fi; fi`,
+    `echo "__NC_UPDATES__"`,
+    `if command -v apt-get >/dev/null 2>&1; then c=$(apt-get -s upgrade 2>/dev/null | grep -c '^Inst ' || true); printf "apt:%s\\n" "$c"; elif command -v dnf >/dev/null 2>&1; then dout=$(dnf -C check-update -q 2>/dev/null); rc=$?; if [ "$rc" -eq 100 ]; then c=$(printf '%s\\n' "$dout" | awk 'NF>=3{n++} END{print n+0}'); printf "dnf:%s\\n" "$c"; elif [ "$rc" -eq 0 ]; then echo "dnf:0"; fi; elif command -v apk >/dev/null 2>&1; then c=$(apk list -u 2>/dev/null | grep -c . || true); printf "apk:%s\\n" "$c"; elif command -v pacman >/dev/null 2>&1; then c=$(pacman -Qu 2>/dev/null | grep -c . || true); printf "pacman:%s\\n" "$c"; elif [ "$ostype" = "Darwin" ] && command -v brew >/dev/null 2>&1; then c=$(HOMEBREW_NO_AUTO_UPDATE=1 brew outdated -q 2>/dev/null | grep -c . || true); printf "brew:%s\\n" "$c"; fi`,
+    `echo "__NC_TIMERS__"`,
+    `if command -v systemctl >/dev/null 2>&1; then LC_ALL=C systemctl list-timers --all --no-pager --no-legend 2>/dev/null | head -n 40; fi`,
+    `echo "__NC_CRON__"`,
+    `crontab -l 2>/dev/null | grep -vE '^[[:space:]]*(#|$)' | head -n 40 || true`,
+    `echo "__NC_SMART__"`,
+    `if command -v smartctl >/dev/null 2>&1; then for d in /dev/sd[a-z] /dev/nvme[0-9]n[0-9]; do [ -r "$d" ] || continue; st=$(smartctl -H "$d" 2>/dev/null | awk -F: '/overall-health|Health Status/{gsub(/^[ \\t]+/,"",$2);print $2;exit}'); [ -n "$st" ] && printf "%s\\t%s\\n" "$d" "$st"; done; fi`,
+    `echo "__NC_IFACES__"`,
+    `if command -v ip >/dev/null 2>&1; then LC_ALL=C ip -br addr 2>/dev/null | head -n 40; elif command -v ifconfig >/dev/null 2>&1; then LC_ALL=C ifconfig 2>/dev/null | awk '/^[a-zA-Z0-9._-]+:/{gsub(/:.*/,"",$1);if(iface&&addrs)printf "%s\\tUP\\t%s\\n",iface,addrs;iface=$1;addrs=""} /inet /{addrs=(addrs?addrs" ":"")$2} END{if(iface&&addrs)printf "%s\\tUP\\t%s\\n",iface,addrs}'; fi`,
   ].join('; ');
 }
 
-const SAFE_UNIT_NAME = /^[a-zA-Z0-9@_.:-]{1,160}$/;
-const SAFE_CONTAINER_ID = /^[a-zA-Z0-9_.-]{1,128}$/;
+// Strict allowlists: MUST begin with an alphanumeric character (prevents leading-dash option injection).
+const SAFE_UNIT_NAME = /^[a-zA-Z0-9][a-zA-Z0-9@_.:-]{0,159}$/;
+const SAFE_CONTAINER_ID = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+const SAFE_NET_TARGET = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,252}$/;
 
-export function buildServiceLogsCommand(unit: string, lines = 120): string {
+function priorityToJournalFlag(priority: LogPriorityFilter = 'all'): string {
+  if (priority === 'err') return '-p err ';
+  if (priority === 'warn') return '-p warning ';
+  return '';
+}
+
+export function buildServiceLogsCommand(
+  unit: string,
+  lines = 120,
+  priority: LogPriorityFilter = 'all',
+): string {
   if (!SAFE_UNIT_NAME.test(unit)) {
     throw new Error(`Invalid systemd unit name: ${unit}`);
   }
   const safeLines = Math.max(10, Math.min(500, Math.trunc(lines)));
-  return `LC_ALL=C journalctl -u '${unit}' -n ${safeLines} --no-pager --output=short-iso 2>&1`;
+  const prio = priorityToJournalFlag(priority);
+  return `LC_ALL=C journalctl -u '${unit}' ${prio}-n ${safeLines} --no-pager --output=short-iso 2>&1`;
 }
 
 export function buildContainerLogsCommand(runtime: 'docker' | 'podman', id: string, lines = 120): string {
@@ -240,7 +317,38 @@ export function buildContainerLogsCommand(runtime: 'docker' | 'podman', id: stri
   }
   const safeLines = Math.max(10, Math.min(500, Math.trunc(lines)));
   const bin = runtime === 'podman' ? 'podman' : 'docker';
-  return `${bin} logs --tail ${safeLines} --timestamps '${id}' 2>&1`;
+  return `${bin} logs --tail ${safeLines} --timestamps -- '${id}' 2>&1`;
+}
+
+export function buildSystemLogsCommand(
+  source: SystemLogSource,
+  lines = 120,
+  priority: LogPriorityFilter = 'warn',
+  osFamily?: MonitorOsFamily,
+): string {
+  const safeLines = Math.max(10, Math.min(500, Math.trunc(lines)));
+  if (source === 'windows' || osFamily === 'windows') {
+    const levelFilter = priority === 'err' ? ' -Level 1,2' : priority === 'warn' ? ' -Level 1,2,3' : '';
+    const ps = `Get-WinEvent -FilterHashtable @{LogName='System'${levelFilter ? (priority === 'err' ? ';Level=1,2' : ';Level=1,2,3') : ''}} -MaxEvents ${safeLines} -ErrorAction SilentlyContinue | ForEach-Object { "{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}: {3}" -f $_.TimeCreated,$_.LevelDisplayName,$_.ProviderName,($_.Message -replace '[\\r\\n]+',' ') }`;
+    return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
+  }
+  if (source === 'dmesg') {
+    return `LC_ALL=C dmesg -T 2>/dev/null | tail -n ${safeLines} || dmesg 2>/dev/null | tail -n ${safeLines}`;
+  }
+  if (source === 'syslog') {
+    return `if [ -r /var/log/syslog ]; then tail -n ${safeLines} /var/log/syslog 2>&1; elif [ -r /var/log/messages ]; then tail -n ${safeLines} /var/log/messages 2>&1; else echo "System log file (/var/log/syslog or /var/log/messages) is not readable."; fi`;
+  }
+  if (source === 'macos' || osFamily === 'macos') {
+    const pred =
+      priority === 'err'
+        ? `--predicate 'messageType >= 16'`
+        : priority === 'warn'
+          ? `--predicate 'messageType >= 1'`
+          : '';
+    return `log show --last 5m --style compact ${pred} 2>&1 | tail -n ${safeLines}`;
+  }
+  const prio = priorityToJournalFlag(priority);
+  return `if command -v journalctl >/dev/null 2>&1; then LC_ALL=C journalctl ${prio}-n ${safeLines} --no-pager --output=short-iso 2>&1; else tail -n ${safeLines} /var/log/syslog 2>/dev/null || tail -n ${safeLines} /var/log/messages 2>/dev/null || dmesg 2>/dev/null | tail -n ${safeLines}; fi`;
 }
 
 export type SafeServiceAction = 'start' | 'stop' | 'restart' | 'reload';
@@ -253,7 +361,7 @@ export function buildServiceActionCommand(unit: string, action: SafeServiceActio
   if (!ALLOWED_SERVICE_ACTIONS.has(action)) {
     throw new Error(`Unsupported systemd action: ${action}`);
   }
-  return `systemctl ${action} '${unit}' 2>&1`;
+  return `SYSTEMCTL_PAGER= systemctl --no-ask-password ${action} -- '${unit}' 2>&1`;
 }
 
 export type SafeContainerAction = 'start' | 'stop' | 'restart';
@@ -271,18 +379,57 @@ export function buildContainerActionCommand(
     throw new Error(`Unsupported container action: ${action}`);
   }
   const bin = runtime === 'podman' ? 'podman' : 'docker';
-  return `${bin} ${action} '${id}' 2>&1`;
+  return `${bin} ${action} -- '${id}' 2>&1`;
 }
 
 export type SafeProcessSignal = 'SIGTERM' | 'SIGKILL' | 'SIGHUP' | 'SIGINT';
 const ALLOWED_SIGNALS = new Set<SafeProcessSignal>(['SIGTERM', 'SIGKILL', 'SIGHUP', 'SIGINT']);
 
-export function buildProcessSignalCommand(pid: number, signal: SafeProcessSignal): string {
+export function buildProcessSignalCommand(
+  pid: number,
+  signal: SafeProcessSignal,
+  osFamily?: MonitorOsFamily,
+): string {
   if (!Number.isSafeInteger(pid) || pid <= 1) {
     throw new Error(`Refusing to signal invalid or init PID: ${pid}`);
   }
   if (!ALLOWED_SIGNALS.has(signal)) {
     throw new Error(`Unsupported process signal: ${signal}`);
   }
+  if (osFamily === 'windows') {
+    const force = signal === 'SIGKILL' ? ' -Force' : '';
+    return `powershell -NoProfile -NonInteractive -Command "Stop-Process -Id ${pid}${force} -ErrorAction Stop"`;
+  }
   return `kill -s ${signal} ${pid}`;
+}
+
+export function validateNetworkTarget(target: string): string {
+  const clean = target.trim();
+  if (!clean || !SAFE_NET_TARGET.test(clean)) {
+    throw new Error(`Invalid network diagnostic target: ${target}`);
+  }
+  return clean;
+}
+
+export function buildPingCommand(target: string, osFamily?: MonitorOsFamily): string {
+  const safe = validateNetworkTarget(target);
+  if (osFamily === 'windows') {
+    return `ping -n 4 ${safe}`;
+  }
+  return `if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then ping -c 4 -t 5 -- '${safe}' 2>&1; else ping -c 4 -W 3 -- '${safe}' 2>&1; fi`;
+}
+
+export function buildDnsLookupCommand(target: string, osFamily?: MonitorOsFamily): string {
+  const safe = validateNetworkTarget(target);
+  if (osFamily === 'windows') {
+    return `powershell -NoProfile -NonInteractive -Command "Resolve-DnsName -Name '${safe}' -ErrorAction Stop | Format-Table -AutoSize"`;
+  }
+  return `if command -v dig >/dev/null 2>&1; then dig +noall +answer +stats '${safe}' 2>&1; elif command -v getent >/dev/null 2>&1; then getent hosts -- '${safe}' 2>&1; elif command -v nslookup >/dev/null 2>&1; then nslookup '${safe}' 2>&1; else host '${safe}' 2>&1; fi`;
+}
+
+export function buildInterfacesCommand(osFamily?: MonitorOsFamily): string {
+  if (osFamily === 'windows') {
+    return `powershell -NoProfile -NonInteractive -Command "Get-NetIPAddress | Select-Object InterfaceAlias,AddressFamily,IPAddress,PrefixLength | Format-Table -AutoSize"`;
+  }
+  return `if command -v ip >/dev/null 2>&1; then LC_ALL=C ip -br addr 2>&1; else LC_ALL=C ifconfig 2>&1; fi`;
 }
