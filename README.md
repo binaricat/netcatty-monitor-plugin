@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/binaricat/netcatty-monitor-plugin/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/binaricat/netcatty-monitor-plugin/ci.yml?branch=main&style=flat-square&label=CI&color=10b981" alt="CI Status"></a>
-  <img src="https://img.shields.io/badge/version-v0.2.1-0ea5e9?style=flat-square" alt="Version v0.2.1">
+  <img src="https://img.shields.io/badge/version-v0.2.2-0ea5e9?style=flat-square" alt="Version v0.2.2">
   <img src="https://img.shields.io/badge/Netcatty%20Plugin-Host--Rendered-334155?style=flat-square" alt="Netcatty Host-Rendered Plugin">
   <img src="https://img.shields.io/badge/sandbox-browserOnly-10b981?style=flat-square" alt="Sandbox browserOnly">
   <img src="https://img.shields.io/badge/i18n-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-475569?style=flat-square" alt="EN | 简体中文">
@@ -23,9 +23,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/monitor-fleet-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/monitor-compare-light.png">
-    <img src="docs/screenshots/monitor-fleet-dark.png" alt="Netcatty Monitor Workbench" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/monitor-fleet-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/monitor-compare-light.webp">
+    <img src="docs/screenshots/monitor-fleet-dark.webp" alt="Netcatty Monitor Workbench" width="100%">
   </picture>
 </p>
 
@@ -41,7 +41,7 @@
    ```text
    binaricat/netcatty-monitor-plugin
    ```
-2. Or download `netcatty-monitor-0.2.1.ncpkg` from the [latest GitHub Release](https://github.com/binaricat/netcatty-monitor-plugin/releases/latest) and import it via **Settings → Plugins → Manage → Import**.
+2. Or download `netcatty-monitor-0.2.2.ncpkg` from the [latest GitHub Release](https://github.com/binaricat/netcatty-monitor-plugin/releases/latest) and import it via **Settings → Plugins → Manage → Import**.
 
 ---
 
@@ -71,11 +71,11 @@
 
 | Fleet Overview (Midnight Dark) | Host Deep Telemetry (Midnight Dark) |
 | --- | --- |
-| ![Fleet Overview Dark](docs/screenshots/monitor-fleet-dark.png) | ![Host Telemetry Dark](docs/screenshots/monitor-telemetry-dark.png) |
+| ![Fleet Overview Dark](docs/screenshots/monitor-fleet-dark.webp) | ![Host Telemetry Dark](docs/screenshots/monitor-telemetry-dark.webp) |
 
 | Services & Containers Workbench (Midnight Dark) | Multi-Host Compare View (Snow Light) |
 | --- | --- |
-| ![Services & Containers Dark](docs/screenshots/monitor-ops-dark.png) | ![Multi-Host Compare Light](docs/screenshots/monitor-compare-light.png) |
+| ![Services & Containers Dark](docs/screenshots/monitor-ops-dark.webp) | ![Multi-Host Compare Light](docs/screenshots/monitor-compare-light.webp) |
 
 ---
 
@@ -92,7 +92,7 @@ npm run pack
 npm run validate
 ```
 
-The packaged plugin is written to `dist/netcatty-monitor-0.2.1.ncpkg` alongside `dist/SHA256SUMS`.
+The packaged plugin is written to `dist/netcatty-monitor-0.2.2.ncpkg` alongside `dist/SHA256SUMS`.
 
 ---
 
