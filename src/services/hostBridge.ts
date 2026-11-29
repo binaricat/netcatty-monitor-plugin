@@ -57,20 +57,68 @@ export interface MonitorHostBridge {
   saveStorage(key: string, value: JsonValue): Promise<void>;
 }
 
+function sanitizeWireValue(value: unknown, seen: WeakSet<object>): JsonValue | undefined {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return undefined;
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (typeof value !== 'object' || seen.has(value)) {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    seen.add(value);
+    try {
+      const out: JsonValue[] = [];
+      for (let i = 0; i < value.length; i += 1) {
+        const item = sanitizeWireValue(value[i], seen);
+        if (item !== undefined) out.push(item);
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return undefined;
+  }
+  seen.add(value);
+  try {
+    const out: Record<string, JsonValue> = {};
+    for (const key of Object.keys(value)) {
+      if (key === '__proto__') continue;
+      const item = sanitizeWireValue((value as Record<string, unknown>)[key], seen);
+      if (item !== undefined) {
+        out[key] = item;
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+export function toWireJson(value: unknown): JsonValue {
+  return sanitizeWireValue(value, new WeakSet()) ?? null;
+}
+
 function mapVaultMetadata(token: string, meta: VaultHostMetadata | undefined): MonitorHostRef {
   const label = meta?.label?.trim() || meta?.hostname?.trim() || token.slice(0, 12);
   return {
     hostId: token,
     hostBindingToken: token,
     label,
-    hostname: meta?.hostname,
-    port: meta?.port,
-    username: meta?.username,
+    ...(typeof meta?.hostname === 'string' ? { hostname: meta.hostname } : {}),
+    ...(typeof meta?.port === 'number' && Number.isFinite(meta.port) ? { port: meta.port } : {}),
+    ...(typeof meta?.username === 'string' ? { username: meta.username } : {}),
     protocol: meta?.protocol ?? 'ssh',
-    group: meta?.group,
-    tags: Array.isArray(meta?.tags) ? [...meta.tags] : [],
-    notes: meta?.notes,
-    os: meta?.os,
+    ...(typeof meta?.group === 'string' ? { group: meta.group } : {}),
+    tags: Array.isArray(meta?.tags) ? meta.tags.filter((t): t is string => typeof t === 'string') : [],
+    ...(typeof meta?.notes === 'string' ? { notes: meta.notes } : {}),
+    ...(typeof meta?.os === 'string' ? { os: meta.os } : {}),
   };
 }
 
@@ -267,7 +315,7 @@ export function createMonitorHostBridge(context: PluginContext): MonitorHostBrid
 
     async saveStorage(key: string, value: JsonValue): Promise<void> {
       try {
-        await context.storage.set(key, value);
+        await context.storage.set(key, toWireJson(value));
       } catch (err) {
         context.logger.warn('Failed to persist monitor storage key', { key, error: String(err) });
       }
