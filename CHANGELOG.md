@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.4
+
+### Bug Fixes
+- **Fixed host detail top header and tab bar disappearing when switching tabs**:
+  - Updated vendored `@netcatty/plugin-sdk`, `@netcatty/plugin-contract`, and `@netcatty/plugin-cli` snapshots to the mirror + LIS diffing `hostDom` runtime from Netcatty `#4590`.
+  - Previously, switching lazy `<Suspense>` tabs in `HostWorkbench` (such as Health Checks, Processes, Services, Ports, or Alerts) could cause the legacy `@remote-dom/core` `RemoteMutationObserver` to compute wrong sibling removal indices and drop `<header class="nm-topbar">` and `<nav class="nm-tabs">`.
+
 ## 0.2.3
 
 ### Bug Fixes
