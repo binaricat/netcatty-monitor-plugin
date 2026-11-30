@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3
+
+### Bug Fixes
+- **Fixed plugin crash and isolation when adding a Vault host** (#1, #2):
+  - Confirming a host selection from the top-right Add Host action or the in-plugin Vault host picker could fail with the host wire error `Plugin wire values must be JSON values` (`jsonBoundary`), return the user to the Vault page, and isolate the plugin after retries.
+  - `mapVaultMetadata` previously wrote optional Vault host fields (`hostname`, `port`, `username`, `group`, `notes`, `os`) even when they were `undefined`. Because the host's `assertPluginJsonValue` rejects `undefined` properties instead of dropping them like `JSON.stringify`, the storage write failed and triggered plugin isolation.
+  - Optional unset metadata keys are now omitted in `mapVaultMetadata`, and plugin storage writes are normalized through `toWireJson` so `undefined` and non-JSON values never reach the host.
+
 ## 0.2.0
 
 ### Wave 1 — Correctness, Security, Cross-OS & UX Fixes
