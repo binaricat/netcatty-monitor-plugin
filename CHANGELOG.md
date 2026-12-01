@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.5
+
+### UI Fixes
+- **Eliminated the gap and double divider between the sidebar and main workspace**:
+  - Removed the duplicate `border-right` on `.nm-sidebar` and collapsed the horizontal `[data-split-handle]` layout track to `1px` while preserving a 7px drag hit area via `::after`.
+- **Aligned left sidebar header and right topbar heights**:
+  - Unified both headers on a shared `48px` height (`--plugin-header-h: 48px`) so the horizontal header divider stays flush across the sidebar and main canvas.
+
 ## 0.2.4
 
 ### Bug Fixes
