@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.6
+
+### SDK & Runtime Maintenance
+- **Refreshed vendored Netcatty plugin SDK/contract/CLI snapshots (`0.1.0-internal.1`) to Netcatty `#4616`** (`960cc05219ae5480ee7b9054042156f36468f760`):
+  - `hostDom` now omits unchanged CSS after sequence 1 on `host-ui.update` when the host advertises `supportsOptionalCss` (legacy hosts still receive CSS on every update), reducing view update payload sizes.
+  - `hostDom` now advances its update sequence number only after `postMessage` succeeds.
+
 ## 0.2.5
 
 ### UI Fixes
