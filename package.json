@@ -1,6 +1,6 @@
 {
   "name": "netcatty-monitor",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": true,
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -12,7 +12,7 @@
     "test": "node --test --import tsx tests/*.test.ts tests/*.test.tsx",
     "build": "node scripts/build.mjs",
     "pack": "npm run build && node scripts/pack.mjs",
-    "validate": "netcatty-plugin validate dist/netcatty-monitor-0.2.5.ncpkg"
+    "validate": "netcatty-plugin validate dist/netcatty-monitor-0.2.6.ncpkg"
   },
   "dependencies": {
     "@netcatty/plugin-contract": "file:vendor/netcatty-plugin-contract-0.1.0-internal.1.tgz",
