@@ -1,10 +1,6 @@
+import * as M from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  PluginCodeEditor,
-  PluginDataGrid,
-  type PluginDataGridColumn,
-  type PluginDataGridSort,
-} from '@netcatty/plugin-sdk/host-react';
+import { type PluginDataGridColumn, type PluginDataGridSort } from '@netcatty/plugin-sdk/semantic';
 import {
   formatCompactCount,
   formatFullHostDiagnosticMarkdown,
@@ -195,75 +191,70 @@ export default function PortsTab({ host, state, engine, bridge, locale = 'en', t
   const showVal = (val: number) => (summary.available ? val : '--');
 
   return (
-    <div className="nm-content">
-      <div className="nm-kpi-strip" style={{ padding: '0 0 10px', borderBottom: 'none' }}>
-        <div className="nm-kpi-card">
-          <span className="nm-kpi-label">{t('socketsTotal')}</span>
-          <span className="nm-kpi-value nm-mono">{showVal(summary.total)}</span>
-        </div>
-        <div className="nm-kpi-card">
-          <span className="nm-kpi-label">{t('socketsListen')}</span>
-          <span className="nm-kpi-value nm-mono" style={{ color: 'var(--plugin-ok)' }}>
-            {showVal(summary.listen)}
-          </span>
-        </div>
-        <div className="nm-kpi-card">
-          <span className="nm-kpi-label">{t('socketsEstablished')}</span>
-          <span className="nm-kpi-value nm-mono" style={{ color: 'var(--plugin-sky)' }}>
-            {showVal(summary.established)}
-          </span>
-        </div>
-        <div className="nm-kpi-card">
-          <span className="nm-kpi-label">{t('socketsSynRecv')}</span>
-          <span className="nm-kpi-value nm-mono" style={{ color: summary.synRecv > 50 ? 'var(--plugin-warn)' : undefined }}>
-            {showVal(summary.synRecv)}
-          </span>
-        </div>
-        <div className="nm-kpi-card">
-          <span className="nm-kpi-label">{t('socketsTimeWait')}</span>
-          <span className="nm-kpi-value nm-mono">{showVal(summary.timeWait)}</span>
-        </div>
-        <div className="nm-kpi-card">
-          <span className="nm-kpi-label">{t('socketsCloseWait')}</span>
-          <span className="nm-kpi-value nm-mono" style={{ color: summary.closeWait > 0 ? 'var(--plugin-warn)' : undefined }}>
-            {showVal(summary.closeWait)}
-          </span>
-        </div>
-      </div>
+    <M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', px: 16, py: 14 }}>
+      <M.Stack direction="col" gap={12} layout={{ width: '100%' }}>
+        {/* Unified 6-Column Socket Summary Strip */}
+        <M.Grid columns={6} gap={0} layout={{ width: '100%', surface: 'subtle', border: 'all', radius: 'md', flexShrink: 0 }}>
+          <M.Stack direction="col" gap={3} layout={{ px: 12, py: 9, border: 'right' }}>
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('socketsTotal')}</M.Text>
+            <M.Text variant="mono" size="lg" weight="semibold">{showVal(summary.total)}</M.Text>
+          </M.Stack>
+          <M.Stack direction="col" gap={3} layout={{ px: 12, py: 9, border: 'right' }}>
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('socketsListen')}</M.Text>
+            <M.Text variant="mono" size="lg" weight="semibold" tone={summary.listen > 0 ? 'primary' : 'default'}>
+              {showVal(summary.listen)}
+            </M.Text>
+          </M.Stack>
+          <M.Stack direction="col" gap={3} layout={{ px: 12, py: 9, border: 'right' }}>
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('socketsEstablished')}</M.Text>
+            <M.Text variant="mono" size="lg" weight="semibold" tone={summary.established > 0 ? 'success' : 'default'}>
+              {showVal(summary.established)}
+            </M.Text>
+          </M.Stack>
+          <M.Stack direction="col" gap={3} layout={{ px: 12, py: 9, border: 'right' }}>
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('socketsSynRecv')}</M.Text>
+            <M.Text variant="mono" size="lg" weight="semibold" tone={summary.synRecv > 20 ? 'warning' : 'default'}>
+              {showVal(summary.synRecv)}
+            </M.Text>
+          </M.Stack>
+          <M.Stack direction="col" gap={3} layout={{ px: 12, py: 9, border: 'right' }}>
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('socketsTimeWait')}</M.Text>
+            <M.Text variant="mono" size="lg" weight="semibold">{showVal(summary.timeWait)}</M.Text>
+          </M.Stack>
+          <M.Stack direction="col" gap={3} layout={{ px: 12, py: 9 }}>
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('socketsCloseWait')}</M.Text>
+            <M.Text variant="mono" size="lg" weight="semibold" tone={summary.closeWait > 20 ? 'danger' : 'default'}>
+              {showVal(summary.closeWait)}
+            </M.Text>
+          </M.Stack>
+        </M.Grid>
 
-      <div className="nm-toolbar" style={{ padding: '0 0 8px', borderBottom: 'none' }}>
-        <div className="nm-toolbar-group">
-          <input
-            type="search"
-            className="nm-input nm-search"
-            placeholder={t('searchPorts')}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <span className="nm-badge nm-mono">{filtered.length}</span>
-          {notice && <span className="nm-badge nm-badge-ok">{notice}</span>}
-        </div>
-        <div className="nm-toolbar-group">
-          <button type="button" className="nm-btn" onClick={() => void handleCopyDiag()}>
-            {t('copyDiagnostics')}
-          </button>
-          <button type="button" className="nm-btn" onClick={() => void handleExportFullReport()}>
-            {t('fullReport')} (MD)
-          </button>
-          <button type="button" className="nm-btn" onClick={() => void load()} disabled={loading}>
-            {t('refreshNow')}
-          </button>
-        </div>
-      </div>
+        <M.Stack direction="row" gap={8} align="center" wrap justify="between">
+          <M.Stack direction="row" gap={6} align="center" wrap>
+            <M.Input size="sm" onChange={(e) => setQuery(e)} placeholder={t('searchPorts')} value={String(query)} type="search" layout={{ width: 205 }} />
+            <M.Badge size="xs" tone="muted">{filtered.length}</M.Badge>
+            {notice && <M.Badge size="xs" tone="success">{notice}</M.Badge>}
+          </M.Stack>
+          <M.Stack direction="row" gap={6} align="center" wrap>
+            <M.Button onClick={() => void handleCopyDiag()} size="xs" variant="secondary">
+              {t('copyDiagnostics')}
+            </M.Button>
+            <M.Button onClick={() => void handleExportFullReport()} size="xs" variant="secondary">
+              {t('fullReport')} (MD)
+            </M.Button>
+            <M.Button onClick={() => void load()} disabled={loading} size="xs" variant="secondary">
+              {t('refreshNow')}
+            </M.Button>
+          </M.Stack>
+        </M.Stack>
 
-      {error && (
-        <div className="nm-inline-banner" style={{ borderColor: 'var(--plugin-crit)' }}>
-          <span>{error}</span>
-        </div>
-      )}
+        {error && (
+          <M.Box surface="warning-soft" radius="sm" layout={{ px: 10, py: 7 }}>
+            <M.Text variant="caption" tone="warning">{error}</M.Text>
+          </M.Box>
+        )}
 
-      <div className="nm-grid-wrap" style={{ height: 280, flex: 'none' }}>
-        <PluginDataGrid
+        <M.DataGrid
           columns={columns}
           rows={filtered.map((p) => ({
             protocol: p.protocol,
@@ -278,161 +269,149 @@ export default function PortsTab({ host, state, engine, bridge, locale = 'en', t
           onSortChange={setSort}
           loading={loading && ports.length === 0}
           emptyMessage={error ? error : t('loadingData')}
+          layout={{ width: '100%', minHeight: 260 }}
         />
-      </div>
 
-      {/* Wave 2: On-Demand Network Diagnostics Toolkit */}
-      <section className="nm-panel-card" style={{ marginTop: 12 }}>
-        <div className="nm-panel-card-head">
-          <h3 className="nm-panel-card-title">{t('netDiagTitle')}</h3>
-          <div className="nm-toolbar-group">
-            <input
-              type="text"
-              className="nm-input nm-mono"
-              style={{ width: 220 }}
-              placeholder={t('netDiagTargetPlaceholder')}
-              value={diagTarget}
-              onChange={(e) => setDiagTarget(e.target.value)}
-            />
-            <button type="button" className="nm-btn nm-btn-sm" disabled={diagBusy} onClick={() => void runDiag('ping')}>
-              {t('netDiagPing')}
-            </button>
-            <button type="button" className="nm-btn nm-btn-sm" disabled={diagBusy} onClick={() => void runDiag('dns')}>
-              {t('netDiagDns')}
-            </button>
-            <button type="button" className="nm-btn nm-btn-sm" disabled={diagBusy} onClick={() => void runDiag('interfaces')}>
-              {t('netDiagIfaces')}
-            </button>
-          </div>
-        </div>
-        {activeDiag && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div className="nm-disk-head nm-mono">
-              <span>
-                {activeDiag.kind.toUpperCase()}
-                {activeDiag.target ? ` · ${activeDiag.target}` : ''}
-              </span>
-              <span className={`nm-badge ${activeDiag.ok ? 'nm-badge-ok' : 'nm-badge-crit'}`}>
-                {activeDiag.ok ? 'OK' : 'FAIL'} · {activeDiag.durationMs} ms
-              </span>
-            </div>
-            <div className="nm-log-editor-wrap">
-              <PluginCodeEditor
-                value={activeDiag.output}
-                language="plaintext"
-                readOnly
-                lineNumbers="off"
-                wordWrap="on"
-                minimap={false}
-                height={150}
-              />
-            </div>
-          </div>
+        {/* Wave 2: On-Demand Network Diagnostics Toolkit */}
+        <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+          <M.Stack direction="row" gap={8} align="center" wrap justify="between">
+            <M.Text variant="h3" weight="semibold">{t('netDiagTitle')}</M.Text>
+            <M.Stack direction="row" gap={6} align="center" wrap>
+              <M.Input size="sm" onChange={(e) => setDiagTarget(e)} placeholder={t('netDiagTargetPlaceholder')} value={String(diagTarget)} type="text" layout={{ width: 220 }} />
+              <M.Button onClick={() => void runDiag('ping')} disabled={diagBusy} size="xs" variant="secondary">
+                {t('netDiagPing')}
+              </M.Button>
+              <M.Button onClick={() => void runDiag('dns')} disabled={diagBusy} size="xs" variant="secondary">
+                {t('netDiagDns')}
+              </M.Button>
+              <M.Button onClick={() => void runDiag('interfaces')} disabled={diagBusy} size="xs" variant="secondary">
+                {t('netDiagIfaces')}
+              </M.Button>
+            </M.Stack>
+          </M.Stack>
+          {activeDiag && (
+            <M.Stack direction="col" gap={6}>
+              <M.Stack direction="row" gap={8} align="center" justify="between">
+                <M.Text variant="mono" size="xs" weight="semibold">
+                  {activeDiag.kind.toUpperCase()}
+                  {activeDiag.target ? ` · ${activeDiag.target}` : ''}
+                </M.Text>
+                <M.Badge size="xs" tone={activeDiag.ok ? 'success' : 'danger'}>
+                  {activeDiag.ok ? 'OK' : 'FAIL'} · {activeDiag.durationMs} ms
+                </M.Badge>
+              </M.Stack>
+              <M.CodeEditor value={activeDiag.output} language="plaintext" readOnly lineNumbers="off" wordWrap="on" minimap={false} height={150} layout={{ width: '100%', height: 150 }} />
+            </M.Stack>
+          )}
+        </M.Card>
+
+        {/* Wave 2 Expanded System & Security Audit Panel */}
+        {audit && (
+          <M.Grid columns={2} gap={12} layout={{ width: '100%' }}>
+            <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+              <M.Stack direction="row" gap={8} align="center" justify="between">
+                <M.Text variant="h3" weight="semibold">{t('auditTitle')}</M.Text>
+                {audit.rebootRequired && <M.Badge size="xs" tone="warning">{t('rebootPending')}</M.Badge>}
+              </M.Stack>
+              <M.Grid columns={2} gap={6} layout={{ width: '100%' }}>
+                <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                  <M.Text variant="caption" size="xs" tone="muted">{t('openFds')}</M.Text>
+                  <M.Text variant="mono" size="sm" weight="semibold">
+                    {audit.fdUsed != null && audit.fdMax != null
+                      ? `${formatCompactCount(audit.fdUsed)} / ${formatCompactCount(audit.fdMax)}`
+                      : '--'}
+                  </M.Text>
+                </M.Box>
+                <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                  <M.Text variant="caption" size="xs" tone="muted">{t('activeUsersLabel')}</M.Text>
+                  <M.Text variant="mono" size="sm" weight="semibold">{audit.loggedInUsers.length}</M.Text>
+                </M.Box>
+                <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                  <M.Text variant="caption" size="xs" tone="muted">{t('failedAuth24h')}</M.Text>
+                  <M.Text variant="mono" size="sm" weight="semibold" tone={(audit.failedAuthCount ?? 0) > 10 ? 'warning' : 'default'}>
+                    {audit.failedAuthCount ?? '--'}
+                  </M.Text>
+                </M.Box>
+                <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                  <M.Text variant="caption" size="xs" tone="muted">{t('upgradablePackages')}</M.Text>
+                  <M.Text variant="mono" size="sm" weight="semibold">
+                    {audit.upgradablePackages != null
+                      ? `${audit.upgradablePackages}${audit.packageManager ? ` (${audit.packageManager})` : ''}`
+                      : '--'}
+                  </M.Text>
+                </M.Box>
+              </M.Grid>
+            </M.Card>
+
+            <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+              <M.Text variant="h3" weight="semibold">{t('recentLogins')}</M.Text>
+              <M.Stack direction="col" gap={4}>
+                {audit.recentLogins.length === 0 ? (
+                  <M.Text variant="caption" tone="muted">--</M.Text>
+                ) : (
+                  audit.recentLogins.map((line, i) => (
+                    <M.Box key={i} surface="subtle" radius="sm" layout={{ px: 8, py: 4 }}>
+                      <M.Text variant="mono" size="xs" truncate>{line}</M.Text>
+                    </M.Box>
+                  ))
+                )}
+              </M.Stack>
+            </M.Card>
+
+            {audit.scheduledTasks && audit.scheduledTasks.length > 0 && (
+              <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+                <M.Stack direction="row" gap={8} align="center" justify="between">
+                  <M.Text variant="h3" weight="semibold">{t('scheduledTasks')}</M.Text>
+                  <M.Badge size="xs" tone="muted">{audit.scheduledTasks.length}</M.Badge>
+                </M.Stack>
+                <M.Stack direction="col" gap={4}>
+                  {audit.scheduledTasks.slice(0, 20).map((task, idx) => (
+                    <M.Box key={`${task.source}-${idx}`} surface="subtle" radius="sm" layout={{ px: 8, py: 4 }}>
+                      <M.Text variant="mono" size="xs" truncate>
+                        [{task.source}] {task.name} · {task.schedule}
+                        {task.nextRun ? ` (${task.nextRun})` : ''}
+                      </M.Text>
+                    </M.Box>
+                  ))}
+                </M.Stack>
+              </M.Card>
+            )}
+
+            {audit.interfaces && audit.interfaces.length > 0 && (
+              <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+                <M.Stack direction="row" gap={8} align="center" justify="between">
+                  <M.Text variant="h3" weight="semibold">{t('interfaceAddresses')}</M.Text>
+                  <M.Badge size="xs" tone="muted">{audit.interfaces.length}</M.Badge>
+                </M.Stack>
+                <M.Stack direction="col" gap={4}>
+                  {audit.interfaces.slice(0, 20).map((iface, idx) => (
+                    <M.Box key={`${iface.name}-${idx}`} surface="subtle" radius="sm" layout={{ px: 8, py: 4 }}>
+                      <M.Text variant="mono" size="xs" truncate>
+                        <M.Text variant="mono" size="xs" weight="semibold">{iface.name}</M.Text> ({iface.state}) · {iface.addresses}
+                      </M.Text>
+                    </M.Box>
+                  ))}
+                </M.Stack>
+              </M.Card>
+            )}
+
+            {audit.storageHealth && audit.storageHealth.length > 0 && (
+              <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+                <M.Text variant="h3" weight="semibold">{t('storageHealth')}</M.Text>
+                <M.Stack direction="col" gap={4}>
+                  {audit.storageHealth.map((row) => (
+                    <M.Box key={row.device} surface="subtle" radius="sm" layout={{ px: 8, py: 4 }}>
+                      <M.Text variant="mono" size="xs">
+                        {row.device}: <M.Text variant="mono" size="xs" weight="semibold">{row.status}</M.Text>
+                      </M.Text>
+                    </M.Box>
+                  ))}
+                </M.Stack>
+              </M.Card>
+            )}
+          </M.Grid>
         )}
-      </section>
-
-      {/* Wave 2 Expanded System & Security Audit Panel */}
-      {audit && (
-        <div className="nm-audit-grid">
-          <section className="nm-panel-card">
-            <div className="nm-panel-card-head">
-              <h3 className="nm-panel-card-title">{t('auditTitle')}</h3>
-              {audit.rebootRequired && <span className="nm-badge nm-badge-warn">{t('rebootPending')}</span>}
-            </div>
-            <div className="nm-micro-grid nm-mono">
-              <div className="nm-micro-pill">
-                <span className="nm-micro-label">{t('openFds')}</span>
-                <span className="nm-micro-val">
-                  {audit.fdUsed != null && audit.fdMax != null
-                    ? `${formatCompactCount(audit.fdUsed)} / ${formatCompactCount(audit.fdMax)}`
-                    : '--'}
-                </span>
-              </div>
-              <div className="nm-micro-pill">
-                <span className="nm-micro-label">{t('activeUsersLabel')}</span>
-                <span className="nm-micro-val">{audit.loggedInUsers.length}</span>
-              </div>
-              <div className="nm-micro-pill">
-                <span className="nm-micro-label">{t('failedAuth24h')}</span>
-                <span
-                  className="nm-micro-val"
-                  style={{ color: (audit.failedAuthCount ?? 0) >= 20 ? 'var(--plugin-warn)' : undefined }}
-                >
-                  {audit.failedAuthCount ?? '--'}
-                </span>
-              </div>
-              <div className="nm-micro-pill">
-                <span className="nm-micro-label">{t('upgradablePackages')}</span>
-                <span
-                  className="nm-micro-val"
-                  style={{ color: (audit.upgradablePackages ?? 0) > 0 ? 'var(--plugin-warn)' : undefined }}
-                >
-                  {audit.upgradablePackages != null
-                    ? `${audit.upgradablePackages}${audit.packageManager ? ` (${audit.packageManager})` : ''}`
-                    : '--'}
-                </span>
-              </div>
-            </div>
-          </section>
-
-          <section className="nm-panel-card">
-            <h3 className="nm-panel-card-title">{t('recentLogins')}</h3>
-            <ul className="nm-audit-list nm-mono">
-              {audit.recentLogins.length === 0 ? (
-                <li>--</li>
-              ) : (
-                audit.recentLogins.map((line, i) => <li key={i}>{line}</li>)
-              )}
-            </ul>
-          </section>
-
-          {audit.scheduledTasks && audit.scheduledTasks.length > 0 && (
-            <section className="nm-panel-card">
-              <div className="nm-panel-card-head">
-                <h3 className="nm-panel-card-title">{t('scheduledTasks')}</h3>
-                <span className="nm-badge nm-mono">{audit.scheduledTasks.length}</span>
-              </div>
-              <ul className="nm-audit-list nm-mono">
-                {audit.scheduledTasks.slice(0, 20).map((task, idx) => (
-                  <li key={`${task.source}-${idx}`}>
-                    [{task.source}] {task.name} · {task.schedule}
-                    {task.nextRun ? ` (${task.nextRun})` : ''}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {audit.interfaces && audit.interfaces.length > 0 && (
-            <section className="nm-panel-card">
-              <div className="nm-panel-card-head">
-                <h3 className="nm-panel-card-title">{t('interfaceAddresses')}</h3>
-                <span className="nm-badge nm-mono">{audit.interfaces.length}</span>
-              </div>
-              <ul className="nm-audit-list nm-mono">
-                {audit.interfaces.slice(0, 20).map((iface, idx) => (
-                  <li key={`${iface.name}-${idx}`}>
-                    <strong>{iface.name}</strong> ({iface.state}) · {iface.addresses}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {audit.storageHealth && audit.storageHealth.length > 0 && (
-            <section className="nm-panel-card">
-              <h3 className="nm-panel-card-title">{t('storageHealth')}</h3>
-              <ul className="nm-audit-list nm-mono">
-                {audit.storageHealth.map((row) => (
-                  <li key={row.device}>
-                    {row.device}: <strong>{row.status}</strong>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-        </div>
-      )}
-    </div>
+      </M.Stack>
+    </M.ScrollArea>
   );
 }

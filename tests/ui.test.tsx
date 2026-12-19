@@ -1,20 +1,39 @@
+import { chartHistory } from '../src/ui/chartHistory.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { registerHostReactView } from '@netcatty/plugin-sdk/semantic';
+import type { PluginViews } from '@netcatty/plugin-sdk';
+import type { HostUiUpdateV2, JsonValue, SemanticNode } from '@netcatty/plugin-contract';
 import { DEFAULT_ALERT_THRESHOLDS } from '../src/domain/alerts.js';
 import { createTranslator } from '../src/domain/i18n.js';
 import type { HostRuntimeState, MonitorHostRef, MonitorPanel } from '../src/domain/types.js';
 import { MonitorEngine } from '../src/services/monitorEngine.js';
 import type { MonitorHostBridge } from '../src/services/hostBridge.js';
 
-// Provide minimal DOM globals required by @remote-dom/core when importing host-react in Node SSR tests.
-const g = globalThis as Record<string, unknown>;
-for (const name of ['HTMLElement', 'Element', 'Node', 'MutationObserver', 'CustomEvent']) {
-  if (typeof g[name] === 'undefined') {
-    g[name] = class {};
+// Render through the same reconciler used by both apps, without a DOM shim.
+function renderSnapshot(view: React.ReactNode, measure?: (bytes: number) => void) {
+  const messages: HostUiUpdateV2[] = [];
+  let receive!: (value: JsonValue) => void;
+  const reg = registerHostReactView({
+    onDidReceiveMessage(_, cb) { receive = cb; return { dispose() {} }; },
+    postMessage(_, packet) { messages.push(structuredClone(packet as HostUiUpdateV2)); },
+  } as PluginViews, 'monitor', () => view);
+  function describe(node: SemanticNode): string {
+    if (node.kind === 'text') return node.text;
+    assert.doesNotMatch(node.kind, /^(svg|canvas)$/i);
+    return '[' + node.kind + ' ' + JSON.stringify(node.props) + ']' + (node.children ?? []).map(describe).join('');
+  }
+  try {
+    receive({kind:'host-ui.open', instanceId:'fixture'});
+    assert.equal(messages[0]?.kind, 'host-ui.v2.update');
+    measure?.(Buffer.byteLength(JSON.stringify(messages[0])));
+    return messages[0].ops.map(op => op.op === 'insert' ? describe(op.node) : '').join('');
+  } finally {
+    reg.dispose();
   }
 }
+
 const { FleetOverview } = await import('../src/ui/FleetOverview.js');
 const { OverviewTab } = await import('../src/ui/tabs/OverviewTab.js');
 const HealthChecksTab = (await import('../src/ui/tabs/HealthChecksTab.js')).default;
@@ -116,7 +135,7 @@ const stubBridge: MonitorHostBridge = {
 };
 
 test('FleetOverview renders zero inline <svg>/<canvas>, theme-aware empty icon, and Remove Host on Cards', () => {
-  const html = renderToStaticMarkup(
+  const html = renderSnapshot(
     <FleetOverview
       panel={samplePanel}
       hosts={[sampleHost]}
@@ -143,15 +162,15 @@ test('FleetOverview renders zero inline <svg>/<canvas>, theme-aware empty icon, 
     />,
   );
   assert.doesNotMatch(html, /<svg\b|<canvas\b/i, 'Plugin markup must never emit inline <svg> or <canvas>');
-  assert.match(html, /data-plugin-widget="metric-chart"/);
-  assert.match(html, /title="Remove Host"/);
+  assert.match(html, /\[MetricChart /);
+  assert.match(html, /"title":"Remove Host"/);
   for (const icon of ['hosts', 'online', 'warnings', 'critical', 'cpu', 'memory']) {
     assert.match(html, new RegExp(`asset:assets/ui/${icon}\\.svg`), `Expected KPI icon ${icon}.svg`);
   }
   assert.match(html, /prod-eu-01/);
   assert.match(html, /41%/);
 
-  const emptyLight = renderToStaticMarkup(
+  const emptyLight = renderSnapshot(
     <FleetOverview
       panel={{ ...samplePanel, hostIds: [] }}
       hosts={[]}
@@ -180,8 +199,8 @@ test('FleetOverview renders zero inline <svg>/<canvas>, theme-aware empty icon, 
   assert.match(emptyLight, /asset:assets\/plugin-icon-light\.png/);
 });
 
-test('OverviewTab renders 4 metric-chart widgets, SLA badge, per-core bars, disk grouping, GPU, and bilingual zh-CN labels', () => {
-  const html = renderToStaticMarkup(
+test('OverviewTab renders 5 metric-chart widgets, SLA badge, per-core bars, disk grouping, GPU, and bilingual zh-CN labels', () => {
+  const html = renderSnapshot(
     <OverviewTab
       host={sampleHost}
       state={sampleState}
@@ -193,8 +212,8 @@ test('OverviewTab renders 4 metric-chart widgets, SLA badge, per-core bars, disk
     />,
   );
   assert.doesNotMatch(html, /<svg\b|<canvas\b/i);
-  const chartCount = (html.match(/data-plugin-widget="metric-chart"/g) ?? []).length;
-  assert.equal(chartCount, 4);
+  const chartCount = (html.match(/\[MetricChart /g) ?? []).length;
+  assert.equal(chartCount, 5);
   assert.match(html, /SLA 95\.0%/);
   assert.match(html, /NVIDIA L4/);
   assert.match(html, /x86_pkg_temp/);
@@ -203,7 +222,7 @@ test('OverviewTab renders 4 metric-chart widgets, SLA badge, per-core bars, disk
 
 test('FleetOverview table mode uses PluginDataGrid and AlertsTab renders swap thresholds, mute controls & panel override', async () => {
   const AlertsTab = (await import('../src/ui/tabs/AlertsTab.js')).default;
-  const tableHtml = renderToStaticMarkup(
+  const tableHtml = renderSnapshot(
     <FleetOverview
       panel={{ ...samplePanel, view: 'list' }}
       hosts={[sampleHost]}
@@ -229,9 +248,9 @@ test('FleetOverview table mode uses PluginDataGrid and AlertsTab renders swap th
     />,
   );
   assert.doesNotMatch(tableHtml, /<svg\b|<canvas\b/i);
-  assert.match(tableHtml, /data-plugin-widget="data-grid"/);
+  assert.match(tableHtml, /\[DataGrid /);
 
-  const alertsHtml = renderToStaticMarkup(
+  const alertsHtml = renderSnapshot(
     <AlertsTab
       alerts={[
         {
@@ -299,7 +318,7 @@ test('RDP/VNC probe host renders latency metric-chart and Remote Desktop action 
     ],
   };
 
-  const fleetHtml = renderToStaticMarkup(
+  const fleetHtml = renderSnapshot(
     <FleetOverview
       panel={{ ...samplePanel, hostIds: ['hb_rdp_1'], view: 'charts' }}
       hosts={[rdpHost]}
@@ -325,11 +344,11 @@ test('RDP/VNC probe host renders latency metric-chart and Remote Desktop action 
     />,
   );
   assert.doesNotMatch(fleetHtml, /<svg\b|<canvas\b/i);
-  assert.match(fleetHtml, /data-plugin-widget="metric-chart"/);
+  assert.match(fleetHtml, /\[MetricChart /);
   assert.match(fleetHtml, /Remote Desktop/);
   assert.match(fleetHtml, /Banner Verified/);
 
-  const detailHtml = renderToStaticMarkup(
+  const detailHtml = renderSnapshot(
     <OverviewTab
       host={rdpHost}
       state={rdpState}
@@ -341,7 +360,7 @@ test('RDP/VNC probe host renders latency metric-chart and Remote Desktop action 
     />,
   );
   assert.doesNotMatch(detailHtml, /<svg\b|<canvas\b/i);
-  assert.match(detailHtml, /Reachability &amp; TCP Latency/);
+  assert.match(detailHtml, /Reachability & TCP Latency/);
   assert.match(detailHtml, /24 ms \/ 25 ms \/ 26 ms/);
 });
 
@@ -358,7 +377,7 @@ test('FleetOverview wallboard and compare modes render 5 compare charts (incl. D
     hostId: 'hb_prod_2',
   };
 
-  const wallboardHtml = renderToStaticMarkup(
+  const wallboardHtml = renderSnapshot(
     <FleetOverview
       panel={{ ...samplePanel, hostIds: ['hb_prod_1', 'hb_prod_2'], view: 'wallboard' }}
       hosts={[sampleHost, secondHost]}
@@ -384,11 +403,11 @@ test('FleetOverview wallboard and compare modes render 5 compare charts (incl. D
     />,
   );
   assert.doesNotMatch(wallboardHtml, /<svg\b|<canvas\b/i);
-  assert.match(wallboardHtml, /nm-wallboard-grid/);
+  assert.match(wallboardHtml, /\[Grid [^\]]*"columns":3/);
   assert.match(wallboardHtml, /SLA 95%/);
-  assert.match(wallboardHtml, /title="Remove Host"/);
+  assert.match(wallboardHtml, /"title":"Remove Host"/);
 
-  const compareHtml = renderToStaticMarkup(
+  const compareHtml = renderSnapshot(
     <FleetOverview
       panel={{
         ...samplePanel,
@@ -419,16 +438,16 @@ test('FleetOverview wallboard and compare modes render 5 compare charts (incl. D
     />,
   );
   assert.doesNotMatch(compareHtml, /<svg\b|<canvas\b/i);
-  assert.equal((compareHtml.match(/data-plugin-widget="metric-chart"/g) ?? []).length, 5);
+  assert.equal((compareHtml.match(/\[MetricChart /g) ?? []).length, 5);
   assert.match(compareHtml, /Disk I\/O \(R \+ W\)/);
-  assert.match(compareHtml, /data-plugin-widget="data-grid"/);
+  assert.match(compareHtml, /\[DataGrid /);
   assert.match(compareHtml, /Compare CPU/);
 });
 
 test('HealthChecksTab renders custom checks, Session Uptime SLA, and zero inline svg', () => {
   const engine = new MonitorEngine(stubBridge);
   try {
-    const html = renderToStaticMarkup(
+    const html = renderSnapshot(
       <HealthChecksTab
         host={sampleHost}
         state={sampleState}
@@ -482,7 +501,7 @@ test('OverviewTab renders PSI, Inodes, Open FDs, and honors visibleWidgets filte
     },
   };
 
-  const fullHtml = renderToStaticMarkup(
+  const fullHtml = renderSnapshot(
     <OverviewTab
       host={sampleHost}
       state={richState}
@@ -499,7 +518,7 @@ test('OverviewTab renders PSI, Inodes, Open FDs, and honors visibleWidgets filte
   assert.match(fullHtml, /Open FDs/);
   assert.match(fullHtml, /NVIDIA L4/);
 
-  const filteredHtml = renderToStaticMarkup(
+  const filteredHtml = renderSnapshot(
     <OverviewTab
       host={sampleHost}
       state={richState}
@@ -511,6 +530,49 @@ test('OverviewTab renders PSI, Inodes, Open FDs, and honors visibleWidgets filte
       t={createTranslator('en')}
     />,
   );
-  assert.equal((filteredHtml.match(/data-plugin-widget="metric-chart"/g) ?? []).length, 2);
+  assert.equal((filteredHtml.match(/\[MetricChart /g) ?? []).length, 2);
   assert.doesNotMatch(filteredHtml, /NVIDIA L4/);
+});
+
+for (const [view, count] of [['compare', 6], ['charts', 24]] as const) {
+  test(`full history on ${count} hosts fits the host frame limit in ${view}`, () => {
+    const now = 1_800_000_000_000;
+    const hosts = Array.from({ length: count }, (_, i) => ({ ...sampleHost, hostId: 'test-' + i }));
+    const hostIds = hosts.map(host => host.hostId);
+    const points = Array.from({ length: 1200 }, (_, i) => ({
+      ...sampleState.points[0]!, at: now - (1199 - i) * 3000, cpu: i / 12.25,
+    }));
+    const states = Object.fromEntries(hostIds.map(hostId =>
+      [hostId, { ...sampleState, updatedAt: now, hostId, points }]));
+    const noop = () => {};
+    let bytes = 0;
+    const tree = renderSnapshot(
+      <FleetOverview panel={{ ...samplePanel, view, hostIds, compareHostIds: hostIds.slice(0, 6), range: 60, interval: 3 }}
+        now={now} hosts={hosts} runtimeHosts={states} pinnedHostIds={new Set()} hiddenColumns={[]}
+        thresholds={DEFAULT_ALERT_THRESHOLDS} running locale="en" t={createTranslator('en')}
+        onUpdatePanel={noop} onToggleRunning={noop} onRefreshNow={noop} onAddHosts={noop}
+        onRemoveHost={noop} onTogglePin={noop} onReorderHost={noop} onToggleColumn={noop}
+        onInspectHost={noop} onRetryHost={noop} onOpenSession={noop} onExportSnapshot={noop} />,
+      size => { bytes = size; },
+    );
+    assert.equal(tree.match(/\[MetricChart /g)?.length, view === 'compare' ? 5 : 2 * count);
+    console.info(`${view} update: ${bytes} bytes`);
+    assert.ok(bytes > 0 && bytes < 1024 * 1024, `${view} frame is ${bytes} bytes`);
+  });
+}
+
+test('dense charts retain exact extrema, gaps, endpoints and the unmodified source history', () => {
+  const values = [8, 10, 100, null, 22, 0, 44, 90, 55];
+  const history = values.map((cpu, i) => ({ ...sampleState.points[0]!, at: 1000 * i, cpu }));
+  const sample = chartHistory(8000, 8000, 1000, 1);
+  const result = sample.series(history, p => p.cpu);
+  assert.deepEqual(result.map(p => p.value), [8, 100, null, 0, 55]);
+  assert.deepEqual(history.map(p => p.cpu), values);
+  assert.deepEqual(chartHistory(10000, 500, 1000, 1).series(history, p => p.cpu), []);
+  assert.deepEqual(chartHistory(8000, 1000, 1000, 1).series(history, p => p.cpu), [
+    { at: 7000, value: 90 }, { at: 8000, value: 55 },
+  ]);
+  const outage = sample.series([history[0]!, history[8]!], p => p.cpu);
+  assert.deepEqual(outage.map(p => p.value), [8, null, 55]);
+  assert.ok(outage[0]!.at < outage[1]!.at && outage[1]!.at < outage[2]!.at);
 });

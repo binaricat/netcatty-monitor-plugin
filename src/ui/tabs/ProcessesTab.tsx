@@ -1,5 +1,6 @@
+import * as M from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PluginDataGrid, type PluginDataGridColumn, type PluginDataGridSort } from '@netcatty/plugin-sdk/host-react';
+import { type PluginDataGridColumn, type PluginDataGridSort } from '@netcatty/plugin-sdk/semantic';
 import type { SafeProcessSignal } from '../../domain/collectors';
 import { formatRssKb } from '../../domain/formatting';
 import type { I18nKey } from '../../domain/i18n';
@@ -185,173 +186,125 @@ export default function ProcessesTab({ host, engine, bridge, t }: ProcessesTabPr
   };
 
   return (
-    <div className="nm-content-flush">
+    <M.Stack direction="col" gap={10} layout={{ flex: 1, minHeight: 0, width: '100%', px: 16, py: 12 }}>
       {/* Top-5 CPU & Memory Quick Summary Strip */}
       {rows.length > 0 && (
-        <div className="nm-top-strip">
-          <div className="nm-top-box">
-            <div className="nm-micro-label">{t('procTopCpu')}</div>
+        <M.Grid columns={2} gap={10} layout={{ width: '100%', flexShrink: 0 }}>
+          <M.Card padding={10} layout={{ gap: 5, radius: 'md' }}>
+            <M.Text variant="caption" size="xs" tone="muted" weight="semibold">{t('procTopCpu')}</M.Text>
             {topCpu.map((p) => (
-              <div key={`cpu-${p.pid}`} className="nm-top-row nm-mono">
-                <span className="nm-top-cmd">
+              <M.Stack key={`cpu-${p.pid}`} direction="row" gap={8} align="center" justify="between">
+                <M.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
                   {p.pid} · {p.command}
-                </span>
-                <strong>{p.cpuPercent.toFixed(1)}%</strong>
-              </div>
+                </M.Text>
+                <M.Text variant="mono" size="xs" weight="semibold" layout={{ flexShrink: 0 }}>{p.cpuPercent.toFixed(1)}%</M.Text>
+              </M.Stack>
             ))}
-          </div>
-          <div className="nm-top-box">
-            <div className="nm-micro-label">{t('procTopMem')}</div>
+          </M.Card>
+          <M.Card padding={10} layout={{ gap: 5, radius: 'md' }}>
+            <M.Text variant="caption" size="xs" tone="muted" weight="semibold">{t('procTopMem')}</M.Text>
             {topMem.map((p) => (
-              <div key={`mem-${p.pid}`} className="nm-top-row nm-mono">
-                <span className="nm-top-cmd">
+              <M.Stack key={`mem-${p.pid}`} direction="row" gap={8} align="center" justify="between">
+                <M.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
                   {p.pid} · {p.command}
-                </span>
-                <strong>
+                </M.Text>
+                <M.Text variant="mono" size="xs" weight="semibold" layout={{ flexShrink: 0 }}>
                   {p.memPercent.toFixed(1)}% ({formatRssKb(p.rssKb)})
-                </strong>
-              </div>
+                </M.Text>
+              </M.Stack>
             ))}
-          </div>
-        </div>
+          </M.Card>
+        </M.Grid>
       )}
 
-      <div className="nm-toolbar" style={{ padding: '0 0 8px', borderBottom: 'none' }}>
-        <div className="nm-toolbar-group">
-          <input
-            type="search"
-            className="nm-input nm-search"
-            placeholder={t('searchProcesses')}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
+      <M.Stack direction="row" gap={8} align="center" wrap justify="between" layout={{ flexShrink: 0 }}>
+        <M.Stack direction="row" gap={6} align="center" wrap>
+          <M.Input size="sm" onChange={(e) => setQuery(e)} placeholder={t('searchProcesses')} value={String(query)} type="search" layout={{ width: 205 }} />
+          <M.Tabs
+            variant="pill"
+            value={stateFilter}
+            onChange={(v) => setStateFilter(v as ProcStateFilter)}
+            items={[
+              { id: 'all', label: t('procStateAll') },
+              { id: 'running', label: t('procStateRunning') },
+              { id: 'sleeping', label: t('procStateSleeping') },
+              { id: 'zombie', label: t('procStateZombie') },
+            ]}
           />
-          <div className="nm-segmented">
-            {(['all', 'running', 'sleeping', 'zombie'] as const).map((st) => (
-              <button
-                key={st}
-                type="button"
-                className={`nm-seg-btn ${stateFilter === st ? 'nm-seg-btn-active' : ''}`}
-                onClick={() => setStateFilter(st)}
-              >
-                {t(
-                  st === 'all'
-                    ? 'procStateAll'
-                    : st === 'running'
-                      ? 'procStateRunning'
-                      : st === 'sleeping'
-                        ? 'procStateSleeping'
-                        : 'procStateZombie',
-                )}
-              </button>
-            ))}
-          </div>
-          <span className="nm-badge nm-mono">{filtered.length}</span>
-          {notice && <span className="nm-badge nm-badge-ok">{notice}</span>}
-        </div>
-        <div className="nm-toolbar-group">
-          <button
-            type="button"
-            className={`nm-btn ${paused ? 'nm-btn-primary' : ''}`}
-            onClick={() => setPaused((p) => !p)}
-          >
+          <M.Badge size="xs" tone="muted">{filtered.length}</M.Badge>
+          {notice && <M.Badge size="xs" tone="success">{notice}</M.Badge>}
+        </M.Stack>
+        <M.Stack direction="row" gap={6} align="center" wrap>
+          <M.Button onClick={() => setPaused((p) => !p)} size="xs" variant="secondary" active={paused}>
             {paused ? t('resumeAutoRefresh') : t('pauseAutoRefresh')}
-          </button>
-          <button type="button" className="nm-btn" onClick={() => void load()} disabled={loading}>
+          </M.Button>
+          <M.Button onClick={() => void load()} disabled={loading} size="xs" variant="secondary">
             {t('refreshNow')}
-          </button>
-        </div>
-      </div>
+          </M.Button>
+        </M.Stack>
+      </M.Stack>
 
       {error && (
-        <div className="nm-inline-banner" style={{ borderColor: 'var(--plugin-crit)' }}>
-          <span>{error}</span>
-        </div>
+        <M.Box surface="warning-soft" radius="sm" layout={{ px: 10, py: 7, flexShrink: 0 }}>
+          <M.Text variant="caption" tone="warning">{error}</M.Text>
+        </M.Box>
       )}
 
       {selectedProc && (
-        <div className="nm-action-bar">
-          <span className="nm-mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '52%' }}>
+        <M.Stack direction="row" gap={8} align="center" wrap justify="between" layout={{ px: 10, py: 7, surface: 'subtle', border: 'all', radius: 'sm', flexShrink: 0 }}>
+          <M.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
             PID {selectedProc.pid} ({selectedProc.user}) — {selectedProc.command}
-          </span>
-          <div className="nm-toolbar-group">
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm"
-              onClick={() => void handleCopyCommand(selectedProc.command)}
-            >
+          </M.Text>
+          <M.Stack direction="row" gap={6} align="center" wrap layout={{ flexShrink: 0 }}>
+            <M.Button onClick={() => void handleCopyCommand(selectedProc.command)} size="xs" variant="secondary">
               {t('copyCommand')}
-            </button>
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm"
-              disabled={selectedProc.pid <= 1 || signalBusy}
-              onClick={() => void requestSignal(selectedProc, 'SIGHUP')}
-            >
+            </M.Button>
+            <M.Button onClick={() => void requestSignal(selectedProc, 'SIGHUP')} disabled={selectedProc.pid <= 1 || signalBusy} size="xs" variant="secondary">
               SIGHUP
-            </button>
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm"
-              disabled={selectedProc.pid <= 1 || signalBusy}
-              onClick={() => void requestSignal(selectedProc, 'SIGTERM')}
-            >
+            </M.Button>
+            <M.Button onClick={() => void requestSignal(selectedProc, 'SIGTERM')} disabled={selectedProc.pid <= 1 || signalBusy} size="xs" variant="secondary">
               {t('processKillTerm')}
-            </button>
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm nm-btn-danger"
-              disabled={selectedProc.pid <= 1 || signalBusy}
-              onClick={() => void requestSignal(selectedProc, 'SIGKILL')}
-            >
+            </M.Button>
+            <M.Button onClick={() => void requestSignal(selectedProc, 'SIGKILL')} disabled={selectedProc.pid <= 1 || signalBusy} size="xs" variant="destructive">
               {t('processKillForce')}
-            </button>
-          </div>
-        </div>
+            </M.Button>
+          </M.Stack>
+        </M.Stack>
       )}
 
-      <div className="nm-grid-wrap">
-        <PluginDataGrid
-          columns={columns}
-          rows={gridRows}
-          rowKeyField="pid"
-          selectedRowIndices={selectedRowIndices}
-          sort={sort}
-          loading={loading && rows.length === 0}
-          onSortChange={setSort}
-          onCellSelect={({ rowIndex }) => {
-            const proc = filtered[rowIndex];
-            setSelectedPid(proc ? proc.pid : null);
-          }}
-          emptyMessage={error ? error : t('loadingData')}
-        />
-      </div>
+      <M.DataGrid
+        columns={columns}
+        rows={gridRows}
+        rowKeyField="pid"
+        selectedRowIndices={selectedRowIndices}
+        sort={sort}
+        loading={loading && rows.length === 0}
+        onSortChange={setSort}
+        onCellSelect={({ rowIndex }) => {
+          const proc = filtered[rowIndex];
+          setSelectedPid(proc ? proc.pid : null);
+        }}
+        emptyMessage={error ? error : t('loadingData')}
+        layout={{ width: '100%', minHeight: 240, flex: 1 }}
+      />
 
       {pendingSignal && (
-        <div className="nm-modal-backdrop">
-          <div className="nm-modal-card">
-            <h3 className="nm-panel-card-title">{t('processConfirmTitle')}</h3>
-            <p className="nm-panel-card-sub">
-              {t('processConfirmBody')} <strong className="nm-mono">{pendingSignal.proc.pid}</strong> ({pendingSignal.signal})?
-            </p>
-            <pre className="nm-log-pre nm-mono" style={{ maxHeight: 90 }}>
-              {pendingSignal.proc.command}
-            </pre>
-            <div className="nm-modal-actions">
-              <button type="button" className="nm-btn" onClick={() => setPendingSignal(null)} disabled={signalBusy}>
-                {t('processCancel')}
-              </button>
-              <button
-                type="button"
-                className="nm-btn nm-btn-danger"
-                onClick={() => void executeSignal(pendingSignal.proc, pendingSignal.signal)}
-                disabled={signalBusy}
-              >
-                {t('processSendSignal')} ({pendingSignal.signal})
-              </button>
-            </div>
-          </div>
-        </div>
+        <M.Card padding={12} tone="danger" layout={{ gap: 8, radius: 'md', flexShrink: 0 }}>
+          <M.Text variant="h3" weight="semibold">{t('processConfirmTitle')}</M.Text>
+          <M.Text variant="caption" tone="muted">
+            {t('processConfirmBody')} <M.Text variant="mono" weight="semibold">{pendingSignal.proc.pid}</M.Text> ({pendingSignal.signal})?
+          </M.Text>
+          <M.Text variant="code">{pendingSignal.proc.command}</M.Text>
+          <M.Stack direction="row" gap={8} align="center" justify="end">
+            <M.Button onClick={() => setPendingSignal(null)} disabled={signalBusy} size="xs" variant="secondary">
+              {t('processCancel')}
+            </M.Button>
+            <M.Button onClick={() => void executeSignal(pendingSignal.proc, pendingSignal.signal)} disabled={signalBusy} size="xs" variant="destructive">
+              {t('processSendSignal')} ({pendingSignal.signal})
+            </M.Button>
+          </M.Stack>
+        </M.Card>
       )}
-    </div>
+    </M.Stack>
   );
 }

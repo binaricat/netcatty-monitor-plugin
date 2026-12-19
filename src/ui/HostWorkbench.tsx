@@ -1,5 +1,6 @@
+import * as M from '@netcatty/plugin-sdk/semantic';
 import React, { Suspense, lazy, useState } from 'react';
-import { PluginPopover } from '@netcatty/plugin-sdk/host-react';
+
 import { evaluateHostHealth, isAlertMuted } from '../domain/alerts';
 import { formatLatency } from '../domain/formatting';
 import type { I18nKey, MonitorLocale } from '../domain/i18n';
@@ -113,172 +114,112 @@ export default function HostWorkbench({
   const hostHasCritical = hostActiveUnacked.some((a) => a.severity === 'critical');
   const latency = isProbe ? state?.probe?.rttMs : (state?.stats?.latencyMs ?? state?.stats?.responseLatencyMs);
 
+  const tabItems = [
+    { id: 'overview', label: t('tabOverview') },
+    ...(!isProbe
+      ? [
+          { id: 'processes', label: t('tabProcesses') },
+          { id: 'services', label: t('tabServices') },
+          { id: 'ports', label: t('tabNetwork') },
+          { id: 'healthChecks', label: t('tabHealthChecks') },
+        ]
+      : []),
+    {
+      id: 'alerts',
+      label: t('tabAlerts'),
+      ...(hostActiveUnacked.length > 0 ? { badge: hostActiveUnacked.length } : {}),
+    },
+  ];
+
   return (
-    <div className="nm-main">
+    <M.Stack direction="col" layout={{ width: '100%', height: '100%', minHeight: 0, flex: 1 }}>
       {/* Host Inspector Header */}
-      <header className="nm-topbar">
-        <div className="nm-topbar-left">
-          <button type="button" className="nm-btn nm-btn-ghost" onClick={onBack}>
+      <M.Stack direction="row" gap={10} align="center" wrap justify="between" layout={{ minHeight: 48, px: 16, py: 8, border: 'bottom', flexShrink: 0 }}>
+        <M.Stack direction="row" gap={10} align="center" wrap>
+          <M.Button onClick={onBack} size="sm" variant="ghost">
             ← {t('backToFleet')}
-          </button>
-          <div>
-            <h2 className="nm-page-title">
+          </M.Button>
+          <M.Stack direction="col" gap={1}>
+            <M.Text variant="h2" weight="semibold">
               {host.label}
               {host.hostname ? ` (${host.hostname})` : ''}
-            </h2>
-            <span className="nm-page-sub nm-mono">
+            </M.Text>
+            <M.Text variant="mono" size="xs" tone="muted">
               {state?.stats?.osName || host.os || host.protocol || 'SSH'} · {formatLatency(latency)}
-            </span>
-          </div>
-          <span
-            className={`nm-badge ${
-              health.level === 'healthy'
-                ? 'nm-badge-ok'
-                : health.level === 'warning'
-                  ? 'nm-badge-warn'
-                  : health.level === 'critical' || health.level === 'offline'
-                    ? 'nm-badge-crit'
-                    : ''
-            }`}
-          >
+            </M.Text>
+          </M.Stack>
+          <M.Badge size="sm" tone={health.level === 'healthy' ? 'success' : health.level === 'critical' || health.level === 'offline' ? 'danger' : 'warning'}>
             {health.score}/100
-          </span>
-          {state?.stats?.rebootRequired && <span className="nm-badge nm-badge-warn">{t('rebootPending')}</span>}
-        </div>
+          </M.Badge>
+          {state?.stats?.rebootRequired && <M.Badge size="sm" tone="warning">{t('rebootPending')}</M.Badge>}
+          {hostHasCritical && hostActiveUnacked.length > 0 && (
+            <M.Badge size="sm" tone="danger">{hostActiveUnacked.length}</M.Badge>
+          )}
+        </M.Stack>
 
-        <div className="nm-topbar-right">
-          <select
-            className="nm-select"
-            aria-label={t('range')}
+        <M.Stack direction="row" gap={6} align="center" wrap>
+          <M.Select
+            size="sm"
             value={String(range)}
-            onChange={(e) => onChangeRange(Number(e.target.value) as MonitorRangeMinutes)}
-          >
-            {MONITOR_RANGES.map((m) => (
-              <option key={m} value={m}>
-                {m === 60 ? '1h' : `${m}m`}
-              </option>
-            ))}
-          </select>
+            onChange={(e) => onChangeRange(Number(e) as MonitorRangeMinutes)}
+            options={MONITOR_RANGES.map((m) => ({
+              value: String(m),
+              label: m === 60 ? '1h' : `${m}m`,
+            }))}
+          />
 
           {!isProbe && activeTab === 'overview' && (
             <>
-              <button
-                type="button"
-                id="nm-widgets-trigger"
-                className="nm-btn nm-btn-ghost"
-                onClick={() => setWidgetsOpen((v) => !v)}
-              >
+              <M.Button onClick={() => setWidgetsOpen((v) => !v)} size="xs" variant="secondary" anchorId="nm-widgets-trigger">
                 {t('customizeWidgets')}
-              </button>
-              <PluginPopover anchor="nm-widgets-trigger" open={widgetsOpen} onClose={() => setWidgetsOpen(false)}>
-                <div className="nm-popover-menu">
+              </M.Button>
+              <M.Popover anchor="nm-widgets-trigger" open={widgetsOpen} onClose={() => setWidgetsOpen(false)}>
+                <M.Stack direction="col" gap={6}>
                   {ALL_OVERVIEW_WIDGETS.map((w) => (
-                    <label key={w} className="nm-checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={visibleWidgets.includes(w)}
-                        onChange={() => onToggleWidget(w)}
-                      />
-                      <span>{t(WIDGET_LABEL_KEY[w])}</span>
-                    </label>
+                    <M.Stack key={w} direction="row" gap={7} align="center">
+                      <M.Checkbox checked={visibleWidgets.includes(w)} onChange={() => onToggleWidget(w)} />
+                      <M.Text variant="body" size="sm">{t(WIDGET_LABEL_KEY[w])}</M.Text>
+                    </M.Stack>
                   ))}
-                </div>
-              </PluginPopover>
+                </M.Stack>
+              </M.Popover>
             </>
           )}
 
-          <button type="button" className="nm-btn nm-btn-ghost" onClick={onRetry}>
+          <M.Button onClick={onRetry} size="xs" variant="ghost">
             {t('refreshNow')}
-          </button>
-          <button type="button" className="nm-btn nm-btn-ghost" onClick={() => onExportSnapshot('json')}>
+          </M.Button>
+          <M.Button onClick={() => onExportSnapshot('json')} size="xs" variant="ghost">
             JSON
-          </button>
-          <button type="button" className="nm-btn nm-btn-ghost" onClick={() => onExportSnapshot('md')}>
+          </M.Button>
+          <M.Button onClick={() => onExportSnapshot('md')} size="xs" variant="ghost">
             {t('exportMarkdown')}
-          </button>
+          </M.Button>
           {isProbe ? (
-            <button type="button" className="nm-btn nm-btn-primary" onClick={() => onOpenSession('remoteDesktop')}>
+            <M.Button onClick={() => onOpenSession('remoteDesktop')} size="sm" variant="primary">
               {t('openRemoteDesktop')}
-            </button>
+            </M.Button>
           ) : (
             <>
-              <button type="button" className="nm-btn nm-btn-ghost" onClick={() => onOpenSession('sftp')}>
+              <M.Button onClick={() => onOpenSession('sftp')} size="sm" variant="secondary">
                 {t('openSftp')}
-              </button>
-              <button type="button" className="nm-btn nm-btn-primary" onClick={() => onOpenSession('terminal')}>
+              </M.Button>
+              <M.Button onClick={() => onOpenSession('terminal')} size="sm" variant="primary">
                 {t('openTerminal')}
-              </button>
+              </M.Button>
             </>
           )}
-        </div>
-      </header>
+        </M.Stack>
+      </M.Stack>
 
-      {/* Operational Tabs */}
-      <nav className="nm-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'overview'}
-          className={`nm-tab ${activeTab === 'overview' ? 'nm-tab-active' : ''}`}
-          onClick={() => setActiveTab('overview')}
-        >
-          {t('tabOverview')}
-        </button>
-        {!isProbe && (
-          <>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'processes'}
-              className={`nm-tab ${activeTab === 'processes' ? 'nm-tab-active' : ''}`}
-              onClick={() => setActiveTab('processes')}
-            >
-              {t('tabProcesses')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'services'}
-              className={`nm-tab ${activeTab === 'services' ? 'nm-tab-active' : ''}`}
-              onClick={() => setActiveTab('services')}
-            >
-              {t('tabServices')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'ports'}
-              className={`nm-tab ${activeTab === 'ports' ? 'nm-tab-active' : ''}`}
-              onClick={() => setActiveTab('ports')}
-            >
-              {t('tabNetwork')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'healthChecks'}
-              className={`nm-tab ${activeTab === 'healthChecks' ? 'nm-tab-active' : ''}`}
-              onClick={() => setActiveTab('healthChecks')}
-            >
-              {t('tabHealthChecks')}
-            </button>
-          </>
-        )}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'alerts'}
-          className={`nm-tab ${activeTab === 'alerts' ? 'nm-tab-active' : ''}`}
-          onClick={() => setActiveTab('alerts')}
-        >
-          {t('tabAlerts')}
-          {hostActiveUnacked.length > 0 && (
-            <span className={`nm-badge ${hostHasCritical ? 'nm-badge-crit' : 'nm-badge-warn'}`}>
-              {hostActiveUnacked.length}
-            </span>
-          )}
-        </button>
-      </nav>
+      {/* Operational Tabs — Sleek Underline Strip */}
+      <M.Tabs
+        variant="underline"
+        value={activeTab}
+        items={tabItems}
+        onChange={(v) => setActiveTab(v as HostDetailTab)}
+        layout={{ px: 16, width: '100%', flexShrink: 0 }}
+      />
 
       {/* Active Tab Content */}
       {activeTab === 'overview' ? (
@@ -294,7 +235,7 @@ export default function HostWorkbench({
           t={t}
         />
       ) : (
-        <Suspense fallback={<div className="nm-content">{t('loadingData')}</div>}>
+        <Suspense fallback={<M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', p: 16 }}><M.Text variant="caption" tone="muted">{t('loadingData')}</M.Text></M.ScrollArea>}>
           {activeTab === 'processes' && <ProcessesTab host={host} engine={engine} bridge={bridge} t={t} />}
           {activeTab === 'services' && (
             <ServicesTab
@@ -342,6 +283,6 @@ export default function HostWorkbench({
           )}
         </Suspense>
       )}
-    </div>
+    </M.Stack>
   );
 }

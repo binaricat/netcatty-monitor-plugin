@@ -1,11 +1,7 @@
+import { chartHistory } from './chartHistory';
+import * as M from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo, useState } from 'react';
-import {
-  PluginDataGrid,
-  PluginMetricChart,
-  PluginPopover,
-  type PluginDataGridColumn,
-  type PluginDataGridSort,
-} from '@netcatty/plugin-sdk/host-react';
+import { type PluginDataGridColumn, type PluginDataGridSort } from '@netcatty/plugin-sdk/semantic';
 import { evaluateHostHealth } from '../domain/alerts';
 import {
   formatCompactCount,
@@ -94,13 +90,13 @@ const COLUMN_LABEL_KEY: Record<(typeof OPTIONAL_TABLE_COLUMNS)[number], I18nKey>
   updated: 'colUpdated',
 };
 
-function statusBadgeClass(status: HostRuntimeState['status'] | 'stale'): string {
-  if (status === 'live') return 'nm-badge nm-badge-ok';
-  if (status === 'stale' || status === 'connecting' || status === 'queued') return 'nm-badge nm-badge-warn';
+function statusTone(status: HostRuntimeState['status'] | 'stale') {
+  if (status === 'live') return 'success';
+  if (status === 'stale' || status === 'connecting' || status === 'queued') return 'warning';
   if (status === 'offline' || status === 'error' || status === 'login' || status === 'disconnected') {
-    return 'nm-badge nm-badge-crit';
+    return 'danger';
   }
-  return 'nm-badge';
+  return 'muted';
 }
 
 function statusLabel(status: HostRuntimeState['status'] | 'stale', t: (k: I18nKey) => string): string {
@@ -118,11 +114,21 @@ function statusLabel(status: HostRuntimeState['status'] | 'stale', t: (k: I18nKe
   }
 }
 
-function barTone(value: number | null | undefined, warn: number, crit: number): string {
-  if (value == null || !Number.isFinite(value)) return 'nm-bar-fill';
-  if (value >= crit) return 'nm-bar-fill nm-bar-crit';
-  if (value >= warn) return 'nm-bar-fill nm-bar-warn';
-  return 'nm-bar-fill nm-bar-ok';
+function statusDotSurface(status: HostRuntimeState['status'] | 'stale'): 'success' | 'warning' | 'danger' | 'primary' | 'muted' {
+  if (status === 'live') return 'success';
+  if (status === 'connecting' || status === 'queued') return 'primary';
+  if (status === 'stale') return 'warning';
+  if (status === 'offline' || status === 'error' || status === 'login' || status === 'disconnected') {
+    return 'danger';
+  }
+  return 'muted';
+}
+
+function barFillSurface(value: number | null | undefined, warn: number, crit: number): 'muted' | 'danger' | 'warning' | 'success' {
+  if (value == null || !Number.isFinite(value)) return 'muted';
+  if (value >= crit) return 'danger';
+  if (value >= warn) return 'warning';
+  return 'success';
 }
 
 export function FleetOverview({
@@ -157,7 +163,8 @@ export function FleetOverview({
   const [selectedHostId, setSelectedHostId] = useState<string | null>(null);
 
   const rangeMs = panel.range * 60_000;
-  const intervalMs = panel.interval * 1_000;
+  const charts = chartHistory(now, rangeMs, panel.interval * 1_000, Math.max(8, Math.min(96, Math.floor(2400 / Math.max(1, hosts.length)))));
+  const intervalMs = charts.intervalMs;
   const emptyIconSrc = theme.toLowerCase().includes('light')
     ? 'asset:assets/plugin-icon-light.png'
     : 'asset:assets/plugin-icon-dark.png';
@@ -370,222 +377,171 @@ export function FleetOverview({
   };
 
   return (
-    <div className="nm-main">
-      {/* KPI Summary Strip */}
-      <div className="nm-kpi-strip">
-        <div className="nm-kpi-card">
-          <div className="nm-kpi-head">
+    <M.Stack direction="col" layout={{ width: '100%', height: '100%', minHeight: 0, flex: 1 }}>
+      {/* Unified Architectural KPI Summary Strip */}
+      <M.Grid columns={6} gap={0} layout={{ width: '100%', surface: 'subtle', border: 'bottom', flexShrink: 0 }}>
+        <M.Stack direction="col" gap={4} layout={{ px: 16, py: 11, border: 'right', minWidth: 0 }}>
+          <M.Stack direction="row" gap={6} align="center">
             <MonitorIcon name="hosts" />
-            <span className="nm-kpi-label">{t('summaryTotal')}</span>
-          </div>
-          <span className="nm-kpi-value nm-mono">{kpis.total}</span>
-        </div>
-        <div className="nm-kpi-card">
-          <div className="nm-kpi-head">
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('summaryTotal')}</M.Text>
+          </M.Stack>
+          <M.Text variant="mono" size="xl" weight="semibold">{kpis.total}</M.Text>
+        </M.Stack>
+        <M.Stack direction="col" gap={4} layout={{ px: 16, py: 11, border: 'right', minWidth: 0 }}>
+          <M.Stack direction="row" gap={6} align="center">
             <MonitorIcon name="online" />
-            <span className="nm-kpi-label">{t('summaryOnline')}</span>
-          </div>
-          <span className="nm-kpi-value nm-mono" style={{ color: 'var(--plugin-ok)' }}>
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('summaryOnline')}</M.Text>
+          </M.Stack>
+          <M.Text variant="mono" size="xl" weight="semibold" tone={kpis.online > 0 ? 'success' : 'default'}>
             {kpis.online}
-          </span>
-        </div>
-        <div className="nm-kpi-card">
-          <div className="nm-kpi-head">
+          </M.Text>
+        </M.Stack>
+        <M.Stack direction="col" gap={4} layout={{ px: 16, py: 11, border: 'right', minWidth: 0 }}>
+          <M.Stack direction="row" gap={6} align="center">
             <MonitorIcon name="warnings" />
-            <span className="nm-kpi-label">{t('summaryWarnings')}</span>
-          </div>
-          <span className="nm-kpi-value nm-mono" style={{ color: kpis.warnings > 0 ? 'var(--plugin-warn)' : undefined }}>
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('summaryWarnings')}</M.Text>
+          </M.Stack>
+          <M.Text variant="mono" size="xl" weight="semibold" tone={kpis.warnings > 0 ? 'warning' : 'default'}>
             {kpis.warnings}
-          </span>
-        </div>
-        <div className="nm-kpi-card">
-          <div className="nm-kpi-head">
+          </M.Text>
+        </M.Stack>
+        <M.Stack direction="col" gap={4} layout={{ px: 16, py: 11, border: 'right', minWidth: 0 }}>
+          <M.Stack direction="row" gap={6} align="center">
             <MonitorIcon name="critical" />
-            <span className="nm-kpi-label">{t('summaryCritical')}</span>
-          </div>
-          <span className="nm-kpi-value nm-mono" style={{ color: kpis.critical > 0 ? 'var(--plugin-crit)' : undefined }}>
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('summaryCritical')}</M.Text>
+          </M.Stack>
+          <M.Text variant="mono" size="xl" weight="semibold" tone={kpis.critical > 0 ? 'danger' : 'default'}>
             {kpis.critical}
-          </span>
-        </div>
-        <div className="nm-kpi-card">
-          <div className="nm-kpi-head">
+          </M.Text>
+        </M.Stack>
+        <M.Stack direction="col" gap={4} layout={{ px: 16, py: 11, border: 'right', minWidth: 0 }}>
+          <M.Stack direction="row" gap={6} align="center">
             <MonitorIcon name="cpu" />
-            <span className="nm-kpi-label">{t('summaryAvgCpu')}</span>
-          </div>
-          <span className="nm-kpi-value nm-mono">{formatPercent(kpis.avgCpu, 1)}</span>
-        </div>
-        <div className="nm-kpi-card">
-          <div className="nm-kpi-head">
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('summaryAvgCpu')}</M.Text>
+          </M.Stack>
+          <M.Text variant="mono" size="xl" weight="semibold">{formatPercent(kpis.avgCpu, 1)}</M.Text>
+        </M.Stack>
+        <M.Stack direction="col" gap={4} layout={{ px: 16, py: 11, minWidth: 0 }}>
+          <M.Stack direction="row" gap={6} align="center">
             <MonitorIcon name="memory" />
-            <span className="nm-kpi-label">{t('summaryAvgMem')}</span>
-          </div>
-          <span className="nm-kpi-value nm-mono">{formatPercent(kpis.avgMem, 1)}</span>
-        </div>
-      </div>
+            <M.Text variant="caption" size="xs" tone="muted" truncate>{t('summaryAvgMem')}</M.Text>
+          </M.Stack>
+          <M.Text variant="mono" size="xl" weight="semibold">{formatPercent(kpis.avgMem, 1)}</M.Text>
+        </M.Stack>
+      </M.Grid>
 
       {/* Filter & Controls Toolbar */}
-      <div className="nm-toolbar">
-        <div className="nm-toolbar-group">
-          <input
-            type="search"
-            className="nm-input nm-search"
-            placeholder={t('searchHosts')}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+      <M.Stack direction="row" gap={8} align="center" wrap justify="between" layout={{ px: 16, py: 8, border: 'bottom', flexShrink: 0 }}>
+        <M.Stack direction="row" gap={6} align="center" wrap>
+          <M.Input size="sm" onChange={(e) => setSearch(e)} placeholder={t('searchHosts')} value={String(search)} type="search" layout={{ width: 205 }} />
+          <M.Tabs
+            variant="pill"
+            value={filterMode}
+            onChange={(v) => setFilterMode(v as FleetFilterMode)}
+            items={[
+              { id: 'all', label: t('allHosts') },
+              { id: 'pinned', label: t('pinnedOnly') },
+              { id: 'alerts', label: t('alertsOnly') },
+            ]}
           />
-          <div className="nm-segmented" role="group" aria-label="Filter hosts">
-            <button
-              type="button"
-              className={`nm-seg-btn ${filterMode === 'all' ? 'nm-seg-btn-active' : ''}`}
-              onClick={() => setFilterMode('all')}
-            >
-              {t('allHosts')}
-            </button>
-            <button
-              type="button"
-              className={`nm-seg-btn ${filterMode === 'pinned' ? 'nm-seg-btn-active' : ''}`}
-              onClick={() => setFilterMode('pinned')}
-            >
-              {t('pinnedOnly')}
-            </button>
-            <button
-              type="button"
-              className={`nm-seg-btn ${filterMode === 'alerts' ? 'nm-seg-btn-active' : ''}`}
-              onClick={() => setFilterMode('alerts')}
-            >
-              {t('alertsOnly')}
-            </button>
-          </div>
-        </div>
+        </M.Stack>
 
-        <div className="nm-toolbar-group">
-          <div className="nm-segmented" role="group" aria-label="View mode">
-            <button
-              type="button"
-              className={`nm-seg-btn ${panel.view === 'charts' ? 'nm-seg-btn-active' : ''}`}
-              onClick={() => onUpdatePanel({ view: 'charts' })}
-            >
-              {t('viewGrid')}
-            </button>
-            <button
-              type="button"
-              className={`nm-seg-btn ${panel.view === 'list' ? 'nm-seg-btn-active' : ''}`}
-              onClick={() => onUpdatePanel({ view: 'list' })}
-            >
-              {t('viewTable')}
-            </button>
-            <button
-              type="button"
-              className={`nm-seg-btn ${panel.view === 'wallboard' ? 'nm-seg-btn-active' : ''}`}
-              onClick={() => onUpdatePanel({ view: 'wallboard' })}
-            >
-              {t('viewWallboard')}
-            </button>
-            <button
-              type="button"
-              className={`nm-seg-btn ${panel.view === 'compare' ? 'nm-seg-btn-active' : ''}`}
-              onClick={() => onUpdatePanel({ view: 'compare' })}
-            >
-              {t('viewCompare')}
-            </button>
-          </div>
+        <M.Stack direction="row" gap={6} align="center" wrap>
+          <M.Tabs
+            variant="pill"
+            value={panel.view}
+            onChange={(v) => onUpdatePanel({ view: v as MonitorPanel['view'] })}
+            items={[
+              { id: 'charts', label: t('viewGrid') },
+              { id: 'list', label: t('viewTable') },
+              { id: 'wallboard', label: t('viewWallboard') },
+              { id: 'compare', label: t('viewCompare') },
+            ]}
+          />
 
-          <select
-            className="nm-select"
-            aria-label={t('interval')}
+          <M.Select
+            size="sm"
             value={String(panel.interval)}
-            onChange={(e) => onUpdatePanel({ interval: Number(e.target.value) as MonitorInterval })}
-          >
-            {[1, 2, 3, 5, 10, 30, 60].map((sec) => (
-              <option key={sec} value={sec}>
-                {sec}s
-              </option>
-            ))}
-          </select>
+            onChange={(e) => onUpdatePanel({ interval: Number(e) as MonitorInterval })}
+            options={[1, 2, 3, 5, 10, 30, 60].map((sec) => ({
+              value: String(sec),
+              label: `${sec}s`,
+            }))}
+          />
 
-          <select
-            className="nm-select"
-            aria-label={t('range')}
+          <M.Select
+            size="sm"
             value={String(panel.range)}
-            onChange={(e) => onUpdatePanel({ range: Number(e.target.value) as MonitorRangeMinutes })}
-          >
-            {MONITOR_RANGES.map((mins) => (
-              <option key={mins} value={mins}>
-                {mins === 60 ? '1h' : `${mins}m`}
-              </option>
-            ))}
-          </select>
+            onChange={(e) => onUpdatePanel({ range: Number(e) as MonitorRangeMinutes })}
+            options={MONITOR_RANGES.map((mins) => ({
+              value: String(mins),
+              label: mins === 60 ? '1h' : `${mins}m`,
+            }))}
+          />
 
-          <select
-            className="nm-select"
-            aria-label={t('sortBy')}
+          <M.Select
+            size="sm"
             value={panel.sort}
-            onChange={(e) => onUpdatePanel({ sort: e.target.value as MonitorPanel['sort'] })}
-          >
-            <option value="manual">{t('sortManual')}</option>
-            <option value="name">{t('sortName')}</option>
-            <option value="health">{t('sortHealth')}</option>
-            <option value="cpu">{t('sortCpu')}</option>
-            <option value="memory">{t('sortMemory')}</option>
-          </select>
+            onChange={(e) => onUpdatePanel({ sort: e as MonitorPanel['sort'] })}
+            options={[
+              { value: 'manual', label: t('sortManual') },
+              { value: 'name', label: t('sortName') },
+              { value: 'health', label: t('sortHealth') },
+              { value: 'cpu', label: t('sortCpu') },
+              { value: 'memory', label: t('sortMemory') },
+            ]}
+          />
 
           {panel.view === 'list' && (
             <>
-              <button
-                type="button"
-                id="nm-cols-trigger"
-                className="nm-btn"
-                onClick={() => setColsOpen((v) => !v)}
-              >
+              <M.Button onClick={() => setColsOpen((v) => !v)} size="xs" variant="secondary" anchorId="nm-cols-trigger">
                 {t('columns')}
-              </button>
-              <PluginPopover anchor="nm-cols-trigger" open={colsOpen} onClose={() => setColsOpen(false)}>
-                <div className="nm-popover-menu">
+              </M.Button>
+              <M.Popover anchor="nm-cols-trigger" open={colsOpen} onClose={() => setColsOpen(false)}>
+                <M.Stack direction="col" gap={6}>
                   {OPTIONAL_TABLE_COLUMNS.map((col) => (
-                    <label key={col} className="nm-checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={!hiddenColumns.includes(col)}
-                        onChange={() => onToggleColumn(col)}
-                      />
-                      <span>{t(COLUMN_LABEL_KEY[col])}</span>
-                    </label>
+                    <M.Stack key={col} direction="row" gap={7} align="center">
+                      <M.Checkbox checked={!hiddenColumns.includes(col)} onChange={() => onToggleColumn(col)} />
+                      <M.Text variant="body" size="sm">{t(COLUMN_LABEL_KEY[col])}</M.Text>
+                    </M.Stack>
                   ))}
-                </div>
-              </PluginPopover>
+                </M.Stack>
+              </M.Popover>
             </>
           )}
 
-          <button type="button" className={`nm-btn ${running ? 'nm-btn-active' : 'nm-btn-primary'}`} onClick={onToggleRunning}>
+          <M.Button onClick={onToggleRunning} size="xs" variant={running ? 'secondary' : 'primary'}>
             {running ? t('stopMonitoring') : t('startMonitoring')}
-          </button>
-          <button type="button" className="nm-btn nm-btn-ghost" onClick={onRefreshNow}>
+          </M.Button>
+          <M.Button onClick={onRefreshNow} size="xs" variant="ghost">
             {t('refreshNow')}
-          </button>
-          <button type="button" className="nm-btn nm-btn-ghost" onClick={() => onExportSnapshot('json')}>
+          </M.Button>
+          <M.Button onClick={() => onExportSnapshot('json')} size="xs" variant="ghost">
             JSON
-          </button>
-          <button type="button" className="nm-btn nm-btn-ghost" onClick={() => onExportSnapshot('md')}>
+          </M.Button>
+          <M.Button onClick={() => onExportSnapshot('md')} size="xs" variant="ghost">
             {t('exportMarkdown')}
-          </button>
-          <button type="button" className="nm-btn nm-btn-primary" onClick={onAddHosts}>
+          </M.Button>
+          <M.Button onClick={onAddHosts} size="sm" variant="primary">
             + {t('addHosts')}
-          </button>
-        </div>
-      </div>
+          </M.Button>
+        </M.Stack>
+      </M.Stack>
 
       {/* Empty Panel State */}
       {hosts.length === 0 ? (
-        <div className="nm-content">
-          <div className="nm-empty">
-            <img className="nm-empty-icon" src={emptyIconSrc} alt="Netcatty Monitor" />
-            <h2 className="nm-empty-title">{t('emptyPanelTitle')}</h2>
-            <p className="nm-empty-body">{t('emptyPanelBody')}</p>
-            <button type="button" className="nm-btn nm-btn-primary" onClick={onAddHosts}>
-              + {t('selectHosts')}
-            </button>
-          </div>
-        </div>
+        <M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%' }}>
+          <M.Stack direction="col" gap={12} align="center" justify="center" layout={{ width: '100%', py: 56, px: 24 }}>
+            <M.Image src={emptyIconSrc} alt="Netcatty Monitor" width={52} height={52} layout={{ radius: 'md' }} />
+            <M.Text variant="h2" size="lg" weight="semibold">{t('emptyPanelTitle')}</M.Text>
+            <M.Text variant="body" tone="muted" layout={{ maxWidth: 440 }}>{t('emptyPanelBody')}</M.Text>
+            <M.Stack direction="row" layout={{ pt: 4 }}>
+              <M.Button onClick={onAddHosts} size="sm" variant="primary">
+                + {t('selectHosts')}
+              </M.Button>
+            </M.Stack>
+          </M.Stack>
+        </M.ScrollArea>
       ) : panel.view === 'compare' ? (
         <CompareView
           hosts={filtered.map((item) => item.host)}
@@ -600,301 +556,218 @@ export function FleetOverview({
           onInspectHost={onInspectHost}
         />
       ) : panel.view === 'wallboard' ? (
-        <div className="nm-content">
-          <div className="nm-wallboard-grid">
+        <M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', px: 16, py: 14 }}>
+          <M.Grid columns={3} gap={10} layout={{ width: '100%' }}>
             {filtered.map((item) => {
               const s = item.state?.stats;
               const isProbe = item.state?.mode === 'probe' || isProbeProtocol(item.host.protocol);
-              const tileClass =
-                item.health.level === 'critical' || item.health.level === 'offline'
-                  ? 'nm-wall-tile nm-wall-tile-crit'
-                  : item.health.level === 'warning'
-                    ? 'nm-wall-tile nm-wall-tile-warn'
-                    : item.health.level === 'pending'
-                      ? 'nm-wall-tile nm-wall-tile-pending'
-                      : 'nm-wall-tile';
               return (
-                <div key={item.host.hostId} className={tileClass}>
-                  <div className="nm-wall-head">
-                    <button
-                      type="button"
-                      className="nm-wall-title-btn"
-                      onClick={() => onInspectHost(item.host.hostId)}
-                    >
-                      <span
-                        className={
-                          item.health.level === 'critical' || item.health.level === 'offline'
-                            ? 'nm-dot nm-dot-critical'
-                            : item.health.level === 'warning'
-                              ? 'nm-dot nm-dot-warning'
-                              : item.health.level === 'pending'
-                                ? 'nm-dot'
-                                : 'nm-dot nm-dot-live'
-                        }
-                      />
-                      <span className="nm-wall-name">
+                <M.Card
+                  key={item.host.hostId}
+                  padding={11}
+                  interactive
+                  onClick={() => onInspectHost(item.host.hostId)}
+                  layout={{ gap: 8, radius: 'md' }}
+                  tone={item.health.level === 'critical' ? 'danger' : item.health.level === 'warning' ? 'warning' : 'default'}
+                >
+                  <M.Stack direction="row" gap={6} align="center" justify="between">
+                    <M.Stack direction="row" gap={6} align="center" layout={{ flex: 1, minWidth: 0 }}>
+                      <M.Box layout={{ width: 7, height: 7, radius: 'full', flexShrink: 0, surface: statusDotSurface(item.effectiveStatus) }} />
+                      <M.Text variant="body" size="sm" weight="semibold" truncate>
                         {item.pinned ? '★ ' : ''}
                         {item.host.label}
-                      </span>
-                    </button>
-                    <div className="nm-card-actions">
-                      <span className={statusBadgeClass(item.effectiveStatus)}>{item.health.score}</span>
-                      <button
-                        type="button"
-                        className="nm-btn nm-btn-sm nm-btn-ghost"
-                        title={t('removeHost')}
-                        onClick={() => onRemoveHost(item.host.hostId)}
-                      >
+                      </M.Text>
+                    </M.Stack>
+                    <M.Stack direction="row" gap={4} align="center" layout={{ flexShrink: 0 }}>
+                      <M.Badge size="xs" tone={statusTone(item.effectiveStatus)}>{item.health.score}</M.Badge>
+                      <M.Button onClick={() => onRemoveHost(item.host.hostId)} title={t('removeHost')} size="xs" variant="ghost">
                         ×
-                      </button>
-                    </div>
-                  </div>
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    className="nm-wall-body"
-                    onClick={() => onInspectHost(item.host.hostId)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') onInspectHost(item.host.hostId);
-                    }}
-                  >
-                    {isProbe ? (
-                      <div className="nm-wall-foot nm-mono">
-                        <span>{(item.host.protocol ?? 'RDP').toUpperCase()}</span>
-                        <span>{formatLatency(item.state?.probe?.rttMs)}</span>
-                      </div>
-                    ) : (
-                      <div className="nm-wall-bars nm-mono">
-                        <div className="nm-wall-metric-row">
-                          <span>CPU</span>
-                          <div className="nm-bar-track">
-                            <div
-                              className={barTone(s?.cpu, thresholds.cpuWarning, thresholds.cpuCritical)}
-                              style={{ width: `${Math.max(0, Math.min(100, s?.cpu ?? 0))}%` }}
-                            />
-                          </div>
-                          <span>{formatPercent(s?.cpu, 0)}</span>
-                        </div>
-                        <div className="nm-wall-metric-row">
-                          <span>MEM</span>
-                          <div className="nm-bar-track">
-                            <div
-                              className={barTone(item.memPct, thresholds.memoryWarning, thresholds.memoryCritical)}
-                              style={{ width: `${Math.max(0, Math.min(100, item.memPct ?? 0))}%` }}
-                            />
-                          </div>
-                          <span>{formatPercent(item.memPct, 0)}</span>
-                        </div>
-                        <div className="nm-wall-metric-row">
-                          <span>DSK</span>
-                          <div className="nm-bar-track">
-                            <div
-                              className={barTone(s?.diskPercent, thresholds.diskWarning, thresholds.diskCritical)}
-                              style={{ width: `${Math.max(0, Math.min(100, s?.diskPercent ?? 0))}%` }}
-                            />
-                          </div>
-                          <span>{formatPercent(s?.diskPercent, 0)}</span>
-                        </div>
-                      </div>
-                    )}
-                    <div className="nm-wall-foot nm-mono">
-                      <span>{formatLatency(isProbe ? item.state?.probe?.rttMs : (s?.latencyMs ?? s?.responseLatencyMs))}</span>
-                      <span>
-                        {item.sessionSla != null
-                          ? `SLA ${item.sessionSla.toFixed(0)}%`
-                          : s?.gpu != null
-                            ? `GPU ${s.gpu}%`
-                            : formatUptime(s?.uptimeSeconds, locale)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                      </M.Button>
+                    </M.Stack>
+                  </M.Stack>
+
+                  {isProbe ? (
+                    <M.Stack direction="row" gap={6} align="center" justify="between" layout={{ py: 4 }}>
+                      <M.Text variant="mono" size="xs" tone="muted">{(item.host.protocol ?? 'RDP').toUpperCase()}</M.Text>
+                      <M.Text variant="mono" size="sm" weight="semibold">{formatLatency(item.state?.probe?.rttMs)}</M.Text>
+                    </M.Stack>
+                  ) : (
+                    <M.Stack direction="col" gap={5}>
+                      <M.Stack direction="row" gap={6} align="center">
+                        <M.Text variant="caption" size="xs" tone="muted" layout={{ width: 30, flexShrink: 0 }}>CPU</M.Text>
+                        <M.Box surface="muted" radius="full" layout={{ flex: 1, height: 4 }} overflow="hidden">
+                          <M.Box radius="full" layout={{ height: 4, width: `${Math.round(Math.max(0, Math.min(100, s?.cpu ?? 0)))}%`, surface: barFillSurface(s?.cpu, thresholds.cpuWarning, thresholds.cpuCritical) }} />
+                        </M.Box>
+                        <M.Text variant="mono" size="xs" layout={{ width: 34, flexShrink: 0 }}>{formatPercent(s?.cpu, 0)}</M.Text>
+                      </M.Stack>
+                      <M.Stack direction="row" gap={6} align="center">
+                        <M.Text variant="caption" size="xs" tone="muted" layout={{ width: 30, flexShrink: 0 }}>MEM</M.Text>
+                        <M.Box surface="muted" radius="full" layout={{ flex: 1, height: 4 }} overflow="hidden">
+                          <M.Box radius="full" layout={{ height: 4, width: `${Math.round(Math.max(0, Math.min(100, item.memPct ?? 0)))}%`, surface: barFillSurface(item.memPct, thresholds.memoryWarning, thresholds.memoryCritical) }} />
+                        </M.Box>
+                        <M.Text variant="mono" size="xs" layout={{ width: 34, flexShrink: 0 }}>{formatPercent(item.memPct, 0)}</M.Text>
+                      </M.Stack>
+                      <M.Stack direction="row" gap={6} align="center">
+                        <M.Text variant="caption" size="xs" tone="muted" layout={{ width: 30, flexShrink: 0 }}>DSK</M.Text>
+                        <M.Box surface="muted" radius="full" layout={{ flex: 1, height: 4 }} overflow="hidden">
+                          <M.Box radius="full" layout={{ height: 4, width: `${Math.round(Math.max(0, Math.min(100, s?.diskPercent ?? 0)))}%`, surface: barFillSurface(s?.diskPercent, thresholds.diskWarning, thresholds.diskCritical) }} />
+                        </M.Box>
+                        <M.Text variant="mono" size="xs" layout={{ width: 34, flexShrink: 0 }}>{formatPercent(s?.diskPercent, 0)}</M.Text>
+                      </M.Stack>
+                    </M.Stack>
+                  )}
+
+                  <M.Stack direction="row" gap={6} align="center" justify="between" layout={{ pt: 4, border: 'top' }}>
+                    <M.Text variant="mono" size="xs" tone="muted">{formatLatency(isProbe ? item.state?.probe?.rttMs : (s?.latencyMs ?? s?.responseLatencyMs))}</M.Text>
+                    <M.Text variant="mono" size="xs" tone="muted">
+                      {item.sessionSla != null
+                        ? `SLA ${item.sessionSla.toFixed(0)}%`
+                        : s?.gpu != null
+                          ? `GPU ${s.gpu}%`
+                          : formatUptime(s?.uptimeSeconds, locale)}
+                    </M.Text>
+                  </M.Stack>
+                </M.Card>
               );
             })}
-          </div>
-        </div>
+          </M.Grid>
+        </M.ScrollArea>
       ) : panel.view === 'list' ? (
-        <div className="nm-content-flush">
+        <M.Stack direction="col" gap={8} layout={{ flex: 1, minHeight: 0, width: '100%', px: 16, py: 12 }}>
           {selectedTableItem && (
-            <div className="nm-action-bar">
-              <span>
-                <strong>{selectedTableItem.host.label}</strong>
-                {selectedTableItem.host.hostname ? ` · ${selectedTableItem.host.hostname}` : ''}
-              </span>
-              <div className="nm-toolbar-group">
-                <button
-                  type="button"
-                  className="nm-btn nm-btn-sm nm-btn-primary"
-                  onClick={() => onInspectHost(selectedTableItem.host.hostId)}
-                >
+            <M.Stack direction="row" gap={8} align="center" wrap justify="between" layout={{ px: 10, py: 7, surface: 'subtle', border: 'all', radius: 'sm', flexShrink: 0 }}>
+              <M.Stack direction="row" gap={6} align="center">
+                <M.Text variant="body" size="sm" weight="semibold">{selectedTableItem.host.label}</M.Text>
+                {selectedTableItem.host.hostname && (
+                  <M.Text variant="mono" size="xs" tone="muted">{selectedTableItem.host.hostname}</M.Text>
+                )}
+              </M.Stack>
+              <M.Stack direction="row" gap={6} align="center" wrap>
+                <M.Button onClick={() => onInspectHost(selectedTableItem.host.hostId)} size="xs" variant="primary">
                   {t('inspectHost')}
-                </button>
+                </M.Button>
                 {selectedTableItem.state?.mode === 'probe' || isProbeProtocol(selectedTableItem.host.protocol) ? (
-                  <button
-                    type="button"
-                    className="nm-btn nm-btn-sm"
-                    onClick={() => onOpenSession(selectedTableItem.host, 'remoteDesktop')}
-                  >
+                  <M.Button onClick={() => onOpenSession(selectedTableItem.host, 'remoteDesktop')} size="xs" variant="secondary">
                     {t('openRemoteDesktop')}
-                  </button>
+                  </M.Button>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      className="nm-btn nm-btn-sm"
-                      onClick={() => onOpenSession(selectedTableItem.host, 'terminal')}
-                    >
+                    <M.Button onClick={() => onOpenSession(selectedTableItem.host, 'terminal')} size="xs" variant="secondary">
                       {t('openTerminal')}
-                    </button>
-                    <button
-                      type="button"
-                      className="nm-btn nm-btn-sm"
-                      onClick={() => onOpenSession(selectedTableItem.host, 'sftp')}
-                    >
+                    </M.Button>
+                    <M.Button onClick={() => onOpenSession(selectedTableItem.host, 'sftp')} size="xs" variant="secondary">
                       {t('openSftp')}
-                    </button>
+                    </M.Button>
                   </>
                 )}
-                <button
-                  type="button"
-                  className="nm-btn nm-btn-sm"
-                  onClick={() => onTogglePin(selectedTableItem.host.hostId)}
-                >
+                <M.Button onClick={() => onTogglePin(selectedTableItem.host.hostId)} size="xs" variant="secondary">
                   {selectedTableItem.pinned ? t('unpinHost') : t('pinHost')}
-                </button>
-                <button
-                  type="button"
-                  className="nm-btn nm-btn-sm nm-btn-danger"
+                </M.Button>
+                <M.Button
                   onClick={() => {
                     onRemoveHost(selectedTableItem.host.hostId);
                     setSelectedHostId(null);
                   }}
+                  size="xs"
+                  variant="destructive"
                 >
                   {t('removeHost')}
-                </button>
-              </div>
-            </div>
+                </M.Button>
+              </M.Stack>
+            </M.Stack>
           )}
-          <div className="nm-grid-wrap">
-            <PluginDataGrid
-              columns={tableColumns}
-              rows={tableRows}
-              rowKeyField="_hostId"
-              selectedRowIndices={selectedTableIndices}
-              hiddenColumns={[...hiddenColumns]}
-              sort={gridSort}
-              onSortChange={setGridSort}
-              onCellSelect={({ rowIndex }) => {
-                const row = tableRows[rowIndex];
-                setSelectedHostId(row?._hostId ?? null);
-              }}
-              onCellDoubleClick={({ rowIndex }) => {
-                const row = tableRows[rowIndex];
-                if (row?._hostId) onInspectHost(row._hostId);
-              }}
-              emptyMessage={t('emptyPanelBody')}
-            />
-          </div>
-        </div>
+          <M.DataGrid
+            columns={tableColumns}
+            rows={tableRows}
+            rowKeyField="_hostId"
+            selectedRowIndices={selectedTableIndices}
+            hiddenColumns={[...hiddenColumns]}
+            sort={gridSort}
+            onSortChange={setGridSort}
+            onCellSelect={({ rowIndex }) => {
+              const row = tableRows[rowIndex];
+              setSelectedHostId(row?._hostId ?? null);
+            }}
+            onCellDoubleClick={({ rowIndex }) => {
+              const row = tableRows[rowIndex];
+              if (row?._hostId) onInspectHost(row._hostId);
+            }}
+            emptyMessage={t('emptyPanelBody')}
+            layout={{ width: '100%', minHeight: 280, flex: 1 }}
+          />
+        </M.Stack>
       ) : (
-        <div className="nm-content">
-          <div className="nm-card-grid">
+        <M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', px: 16, py: 14 }}>
+          <M.Grid columns={2} gap={12} layout={{ width: '100%' }}>
             {filtered.map((item) => {
               const s = item.state?.stats;
               const points = item.state?.points ?? [];
               const panelIdx = panel.hostIds.indexOf(item.host.hostId);
               const isProbe = item.state?.mode === 'probe' || isProbeProtocol(item.host.protocol);
-              const cardClass =
-                item.health.level === 'critical' || item.health.level === 'offline'
-                  ? 'nm-host-card nm-host-card-critical'
-                  : item.health.level === 'warning'
-                    ? 'nm-host-card nm-host-card-warning'
-                    : item.health.level === 'pending'
-                      ? 'nm-host-card nm-host-card-pending'
-                      : 'nm-host-card';
-              const dotClass =
-                item.effectiveStatus === 'live'
-                  ? item.health.level === 'critical'
-                    ? 'nm-dot nm-dot-critical'
-                    : item.health.level === 'warning'
-                      ? 'nm-dot nm-dot-warning'
-                      : 'nm-dot nm-dot-live'
-                  : item.effectiveStatus === 'connecting'
-                    ? 'nm-dot nm-dot-connecting'
-                    : 'nm-dot nm-dot-critical';
               return (
-                <article key={item.host.hostId} className={cardClass}>
-                  <div className="nm-card-head">
-                    <div className="nm-card-title-wrap">
-                      <div className="nm-card-title-row">
-                        <span className={dotClass} />
-                        <button
-                          type="button"
-                          className="nm-card-title"
-                          onClick={() => onInspectHost(item.host.hostId)}
-                        >
-                          {item.pinned ? '★ ' : ''}
-                          {item.host.label}
-                        </button>
-                      </div>
-                      <div className="nm-card-sub nm-mono">
+                <M.Card
+                  key={item.host.hostId}
+                  padding={14}
+                  layout={{ gap: 10, radius: 'md' }}
+                  tone={item.health.level === 'critical' ? 'danger' : item.health.level === 'warning' ? 'warning' : 'default'}
+                >
+                  <M.Stack direction="row" gap={8} align="start" justify="between">
+                    <M.Stack direction="col" gap={2} layout={{ flex: 1, minWidth: 0 }}>
+                      <M.Stack direction="row" gap={7} align="center">
+                        <M.Box layout={{ width: 7, height: 7, radius: 'full', flexShrink: 0, surface: statusDotSurface(item.effectiveStatus) }} />
+                        <M.Button onClick={() => onInspectHost(item.host.hostId)} size="xs" variant="ghost">
+                          <M.Text variant="body" size="md" weight="semibold" truncate>
+                            {item.pinned ? '★ ' : ''}
+                            {item.host.label}
+                          </M.Text>
+                        </M.Button>
+                      </M.Stack>
+                      <M.Text variant="caption" size="xs" tone="muted" truncate layout={{ pl: 14 }}>
                         {item.host.hostname || s?.hostname || item.host.hostId}
                         {s?.osName ? ` · ${s.osName}` : ''}
-                      </div>
-                    </div>
-                    <div className="nm-card-actions">
-                      {s?.gpu != null && <span className="nm-badge nm-badge-info nm-mono">GPU {s.gpu}%</span>}
-                      {s?.rebootRequired && <span className="nm-badge nm-badge-warn">{t('rebootPending')}</span>}
+                      </M.Text>
+                    </M.Stack>
+                    <M.Stack direction="row" gap={4} align="center" wrap layout={{ flexShrink: 0 }}>
+                      {s?.gpu != null && <M.Badge size="xs" tone="muted">GPU {s.gpu}%</M.Badge>}
+                      {s?.rebootRequired && <M.Badge size="xs" tone="warning">{t('rebootPending')}</M.Badge>}
                       {item.health.level === 'warning' || item.health.level === 'critical' ? (
-                        <span
-                          className={`nm-badge nm-mono ${item.health.level === 'critical' ? 'nm-badge-crit' : 'nm-badge-warn'}`}
-                        >
+                        <M.Badge size="xs" tone={item.health.level === 'critical' ? 'danger' : 'warning'}>
                           {item.health.score}/100
-                        </span>
+                        </M.Badge>
                       ) : (
-                        <span className={statusBadgeClass(item.effectiveStatus)}>
+                        <M.Badge size="xs" tone={statusTone(item.effectiveStatus)}>
                           {statusLabel(item.effectiveStatus, t)}
-                        </span>
+                        </M.Badge>
                       )}
-                      <button
-                        type="button"
-                        className="nm-btn nm-btn-sm nm-btn-ghost"
-                        title={item.pinned ? t('unpinHost') : t('pinHost')}
-                        onClick={() => onTogglePin(item.host.hostId)}
-                      >
+                      <M.Button onClick={() => onTogglePin(item.host.hostId)} title={item.pinned ? t('unpinHost') : t('pinHost')} size="xs" variant="ghost">
                         {item.pinned ? '★' : '☆'}
-                      </button>
-                      <button
-                        type="button"
-                        className="nm-btn nm-btn-sm nm-btn-ghost"
-                        title={t('removeHost')}
-                        onClick={() => onRemoveHost(item.host.hostId)}
-                      >
+                      </M.Button>
+                      <M.Button onClick={() => onRemoveHost(item.host.hostId)} title={t('removeHost')} size="xs" variant="ghost">
                         ×
-                      </button>
-                    </div>
-                  </div>
+                      </M.Button>
+                    </M.Stack>
+                  </M.Stack>
 
                   {item.state?.error && item.effectiveStatus !== 'live' && (
-                    <div className="nm-card-sub" style={{ color: 'var(--plugin-crit)' }}>
-                      {item.state.error}
-                    </div>
+                    <M.Box surface="danger-soft" radius="sm" layout={{ px: 9, py: 6 }}>
+                      <M.Text variant="caption" size="xs" tone="danger">{item.state.error}</M.Text>
+                    </M.Box>
                   )}
 
                   {/* Core Metric Sparklines + Progress Bars (or RDP/VNC Reachability Probe) */}
                   {isProbe ? (
-                    <div className="nm-mini-metric">
-                      <div className="nm-mini-head">
-                        <span>
+                    <M.Box surface="subtle" radius="sm" layout={{ p: 9, gap: 6 }}>
+                      <M.Stack direction="row" gap={6} align="center" justify="between">
+                        <M.Text variant="caption" size="xs" tone="muted">
                           {(item.state?.probe?.protocol ?? item.host.protocol ?? 'RDP').toUpperCase()} :
                           {item.state?.probe?.port ?? item.host.port ?? (item.host.protocol === 'vnc' ? 5900 : 3389)}
                           {item.state?.probe?.bannerVerified ? ` · ${t('probeBannerVerified')}` : ''}
-                        </span>
-                        <span className="nm-mini-val nm-mono">
+                        </M.Text>
+                        <M.Text variant="mono" size="sm" weight="semibold">
                           {formatLatency(item.state?.probe?.rttMs)}
-                        </span>
-                      </div>
-                      <PluginMetricChart
+                        </M.Text>
+                      </M.Stack>
+                      <M.MetricChart
                         variant="sparkline"
                         height={44}
                         rangeMs={rangeMs}
@@ -909,28 +782,32 @@ export function FleetOverview({
                             label: t('metricLatency'),
                             color: item.effectiveStatus === 'live' ? 'sky' : 'rose',
                             unit: 'ms',
-                            points: points.map((p) => ({ at: p.at, value: p.latencyMs })),
+                            points: charts.series(points, (p) => p.latencyMs),
                           },
                         ]}
+                        layout={{ width: '100%', height: 44 }}
                       />
-                    </div>
+                    </M.Box>
                   ) : (
-                    <div className="nm-card-metrics">
-                      <div className="nm-mini-metric">
-                        <div className="nm-mini-head">
-                          <span>
+                    <M.Grid columns={2} gap={8} layout={{ width: '100%' }}>
+                      <M.Box surface="subtle" radius="sm" layout={{ p: 9, gap: 5 }}>
+                        <M.Stack direction="row" gap={6} align="center" justify="between">
+                          <M.Text variant="caption" size="xs" tone="muted" truncate>
                             {t('metricCpu')}
                             {s?.cpuIowait != null && s.cpuIowait >= 5 ? ` · io ${s.cpuIowait.toFixed(0)}%` : ''}
-                          </span>
-                          <span
-                            className={`nm-mini-val nm-mono ${(s?.cpu ?? 0) >= thresholds.cpuCritical ? 'nm-val-crit' : (s?.cpu ?? 0) >= thresholds.cpuWarning ? 'nm-val-warn' : ''}`}
+                          </M.Text>
+                          <M.Text
+                            variant="mono"
+                            size="sm"
+                            weight="semibold"
+                            tone={(s?.cpu ?? 0) >= thresholds.cpuCritical ? 'danger' : (s?.cpu ?? 0) >= thresholds.cpuWarning ? 'warning' : 'default'}
                           >
                             {formatPercent(s?.cpu, 0)}
-                          </span>
-                        </div>
-                        <PluginMetricChart
+                          </M.Text>
+                        </M.Stack>
+                        <M.MetricChart
                           variant="sparkline"
-                          height={30}
+                          height={32}
                           rangeMs={rangeMs}
                           intervalMs={intervalMs}
                           endAt={now}
@@ -943,24 +820,28 @@ export function FleetOverview({
                               label: 'CPU',
                               color: (s?.cpu ?? 0) >= thresholds.cpuCritical ? 'rose' : (s?.cpu ?? 0) >= thresholds.cpuWarning ? 'amber' : 'emerald',
                               unit: '%',
-                              points: points.map((p) => ({ at: p.at, value: p.cpu })),
+                              points: charts.series(points, (p) => p.cpu),
                             },
                           ]}
+                          layout={{ width: '100%', height: 32 }}
                         />
-                      </div>
+                      </M.Box>
 
-                      <div className="nm-mini-metric">
-                        <div className="nm-mini-head">
-                          <span>{t('metricMemory')}</span>
-                          <span
-                            className={`nm-mini-val nm-mono ${(item.memPct ?? 0) >= thresholds.memoryCritical ? 'nm-val-crit' : (item.memPct ?? 0) >= thresholds.memoryWarning ? 'nm-val-warn' : ''}`}
+                      <M.Box surface="subtle" radius="sm" layout={{ p: 9, gap: 5 }}>
+                        <M.Stack direction="row" gap={6} align="center" justify="between">
+                          <M.Text variant="caption" size="xs" tone="muted" truncate>{t('metricMemory')}</M.Text>
+                          <M.Text
+                            variant="mono"
+                            size="sm"
+                            weight="semibold"
+                            tone={(item.memPct ?? 0) >= thresholds.memoryCritical ? 'danger' : (item.memPct ?? 0) >= thresholds.memoryWarning ? 'warning' : 'default'}
                           >
                             {formatPercent(item.memPct, 0)}
-                          </span>
-                        </div>
-                        <PluginMetricChart
+                          </M.Text>
+                        </M.Stack>
+                        <M.MetricChart
                           variant="sparkline"
-                          height={30}
+                          height={32}
                           rangeMs={rangeMs}
                           intervalMs={intervalMs}
                           endAt={now}
@@ -973,130 +854,99 @@ export function FleetOverview({
                               label: 'Memory',
                               color: (item.memPct ?? 0) >= thresholds.memoryCritical ? 'rose' : (item.memPct ?? 0) >= thresholds.memoryWarning ? 'amber' : 'sky',
                               unit: '%',
-                              points: points.map((p) => ({ at: p.at, value: p.memory })),
+                              points: charts.series(points, (p) => p.memory),
                             },
                           ]}
+                          layout={{ width: '100%', height: 32 }}
                         />
-                      </div>
+                      </M.Box>
 
-                      <div className="nm-mini-metric">
-                        <div className="nm-mini-head">
-                          <span>
+                      <M.Box surface="subtle" radius="sm" layout={{ p: 9, gap: 7 }}>
+                        <M.Stack direction="row" gap={6} align="center" justify="between">
+                          <M.Text variant="caption" size="xs" tone="muted" truncate>
                             {t('metricDisk')}
                             {s?.diskReadIops != null ? ` · ${formatCompactCount((s.diskReadIops ?? 0) + (s.diskWriteIops ?? 0))} IOPS` : ''}
-                          </span>
-                          <span
-                            className={`nm-mini-val nm-mono ${(s?.diskPercent ?? 0) >= thresholds.diskCritical ? 'nm-val-crit' : (s?.diskPercent ?? 0) >= thresholds.diskWarning ? 'nm-val-warn' : ''}`}
+                          </M.Text>
+                          <M.Text
+                            variant="mono"
+                            size="sm"
+                            weight="semibold"
+                            tone={(s?.diskPercent ?? 0) >= thresholds.diskCritical ? 'danger' : (s?.diskPercent ?? 0) >= thresholds.diskWarning ? 'warning' : 'default'}
                           >
                             {formatPercent(s?.diskPercent, 0)}
-                          </span>
-                        </div>
-                        <div className="nm-bar-track">
-                          <div
-                            className={barTone(s?.diskPercent, thresholds.diskWarning, thresholds.diskCritical)}
-                            style={{ width: `${Math.max(0, Math.min(100, s?.diskPercent ?? 0))}%` }}
-                          />
-                        </div>
-                      </div>
+                          </M.Text>
+                        </M.Stack>
+                        <M.Box surface="muted" radius="full" layout={{ width: '100%', height: 4 }} overflow="hidden">
+                          <M.Box radius="full" layout={{ height: 4, width: `${Math.round(Math.max(0, Math.min(100, s?.diskPercent ?? 0)))}%`, surface: barFillSurface(s?.diskPercent, thresholds.diskWarning, thresholds.diskCritical) }} />
+                        </M.Box>
+                      </M.Box>
 
-                      <div className="nm-mini-metric">
-                        <div className="nm-mini-head">
-                          <span>{t('metricNetwork')}</span>
-                          <span className="nm-mini-val nm-mono">
+                      <M.Box surface="subtle" radius="sm" layout={{ p: 9, gap: 5 }}>
+                        <M.Stack direction="row" gap={6} align="center" justify="between">
+                          <M.Text variant="caption" size="xs" tone="muted" truncate>{t('metricNetwork')}</M.Text>
+                          <M.Text variant="mono" size="sm" weight="semibold">
                             {s?.networkReady ? formatMonitorRate(s.netRxSpeed + s.netTxSpeed) : '--'}
-                          </span>
-                        </div>
-                        <div className="nm-card-sub nm-mono">
+                          </M.Text>
+                        </M.Stack>
+                        <M.Text variant="mono" size="xs" tone="muted" truncate>
                           ↓{s?.networkReady ? formatMonitorRate(s.netRxSpeed) : '--'} · ↑{s?.networkReady ? formatMonitorRate(s.netTxSpeed) : '--'}
-                        </div>
-                      </div>
-                    </div>
+                        </M.Text>
+                      </M.Box>
+                    </M.Grid>
                   )}
 
                   {/* Compact Single-Line Telemetry Summary */}
-                  <div className="nm-card-meta-line nm-mono">
+                  <M.Text variant="mono" size="xs" tone="muted" truncate>
                     {isProbe
                       ? `${item.state?.probe?.reachable ? t('probeReachable') : t('probeUnreachable')} · ${formatLatency(item.state?.probe?.rttMs)}`
                       : `${t('metricLoad')} ${formatLoadAverage(s?.loadAverage)} · ${formatLatency(s?.latencyMs ?? s?.responseLatencyMs)} · ${formatUptime(s?.uptimeSeconds, locale)}`}
-                  </div>
+                  </M.Text>
 
                   {/* Card Footer & Quiet Quick Actions */}
-                  <div className="nm-card-footer">
-                    <div className="nm-card-actions">
+                  <M.Stack direction="row" gap={6} align="center" wrap justify="between" layout={{ pt: 8, border: 'top' }}>
+                    <M.Stack direction="row" gap={4} align="center" wrap>
                       {canManualReorder && (
                         <>
-                          <button
-                            type="button"
-                            className="nm-btn nm-btn-sm nm-btn-ghost"
-                            disabled={panelIdx <= 0}
-                            title={t('moveUp')}
-                            onClick={() => onReorderHost(item.host.hostId, 'up')}
-                          >
+                          <M.Button onClick={() => onReorderHost(item.host.hostId, 'up')} disabled={panelIdx <= 0} title={t('moveUp')} size="xs" variant="ghost">
                             ↑
-                          </button>
-                          <button
-                            type="button"
-                            className="nm-btn nm-btn-sm nm-btn-ghost"
-                            disabled={panelIdx < 0 || panelIdx >= panel.hostIds.length - 1}
-                            title={t('moveDown')}
-                            onClick={() => onReorderHost(item.host.hostId, 'down')}
-                          >
+                          </M.Button>
+                          <M.Button onClick={() => onReorderHost(item.host.hostId, 'down')} disabled={panelIdx < 0 || panelIdx >= panel.hostIds.length - 1} title={t('moveDown')} size="xs" variant="ghost">
                             ↓
-                          </button>
+                          </M.Button>
                         </>
                       )}
-                    </div>
-                    <div className="nm-card-actions">
+                    </M.Stack>
+                    <M.Stack direction="row" gap={4} align="center" wrap>
                       {(item.effectiveStatus === 'error' || item.effectiveStatus === 'login' || item.effectiveStatus === 'offline') && (
-                        <button
-                          type="button"
-                          className="nm-btn nm-btn-sm nm-btn-ghost"
-                          onClick={() => onRetryHost(item.host.hostId)}
-                        >
+                        <M.Button onClick={() => onRetryHost(item.host.hostId)} size="xs" variant="ghost">
                           {t('retryHost')}
-                        </button>
+                        </M.Button>
                       )}
                       {isProbe ? (
-                        <button
-                          type="button"
-                          className="nm-btn nm-btn-sm nm-btn-ghost"
-                          onClick={() => onOpenSession(item.host, 'remoteDesktop')}
-                        >
+                        <M.Button onClick={() => onOpenSession(item.host, 'remoteDesktop')} size="xs" variant="ghost">
                           {t('openRemoteDesktop')}
-                        </button>
+                        </M.Button>
                       ) : (
                         <>
-                          <button
-                            type="button"
-                            className="nm-btn nm-btn-sm nm-btn-ghost"
-                            onClick={() => onOpenSession(item.host, 'terminal')}
-                          >
+                          <M.Button onClick={() => onOpenSession(item.host, 'terminal')} size="xs" variant="ghost">
                             {t('openTerminal')}
-                          </button>
-                          <button
-                            type="button"
-                            className="nm-btn nm-btn-sm nm-btn-ghost"
-                            onClick={() => onOpenSession(item.host, 'sftp')}
-                          >
+                          </M.Button>
+                          <M.Button onClick={() => onOpenSession(item.host, 'sftp')} size="xs" variant="ghost">
                             {t('openSftp')}
-                          </button>
+                          </M.Button>
                         </>
                       )}
-                      <button
-                        type="button"
-                        className="nm-btn nm-btn-sm"
-                        onClick={() => onInspectHost(item.host.hostId)}
-                      >
+                      <M.Button onClick={() => onInspectHost(item.host.hostId)} size="xs" variant="secondary">
                         {t('inspectHost')}
-                      </button>
-                    </div>
-                  </div>
-                </article>
+                      </M.Button>
+                    </M.Stack>
+                  </M.Stack>
+                </M.Card>
               );
             })}
-          </div>
-        </div>
+          </M.Grid>
+        </M.ScrollArea>
       )}
-    </div>
+    </M.Stack>
   );
 }

@@ -1,5 +1,7 @@
+import { chartHistory } from '../chartHistory';
+import * as M from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo, useState } from 'react';
-import { PluginMetricChart } from '@netcatty/plugin-sdk/host-react';
+
 import { buildMonitorDiskListLayout } from '../../domain/disks';
 import {
   formatBytes,
@@ -38,11 +40,24 @@ export interface OverviewTabProps {
   t: (key: I18nKey) => string;
 }
 
-function coreHeatmapClass(val: number, warn: number, crit: number): string {
-  if (val >= crit) return 'nm-core-cell nm-core-cell-crit';
-  if (val >= warn) return 'nm-core-cell nm-core-cell-warn';
-  if (val >= 40) return 'nm-core-cell nm-core-cell-mid';
-  return 'nm-core-cell nm-core-cell-cool';
+function coreSurface(val: number, warn: number, crit: number): 'danger-soft' | 'warning-soft' | 'primary-soft' | 'success-soft' {
+  if (val >= crit) return 'danger-soft';
+  if (val >= warn) return 'warning-soft';
+  if (val >= 40) return 'primary-soft';
+  return 'success-soft';
+}
+
+function coreBarSurface(val: number, warn: number, crit: number): 'danger' | 'warning' | 'primary' | 'success' {
+  if (val >= crit) return 'danger';
+  if (val >= warn) return 'warning';
+  if (val >= 40) return 'primary';
+  return 'success';
+}
+
+function diskBarSurface(pct: number, warn: number, crit: number): 'danger' | 'warning' | 'primary' {
+  if (pct >= crit) return 'danger';
+  if (pct >= warn) return 'warning';
+  return 'primary';
 }
 
 export function OverviewTab({
@@ -60,7 +75,8 @@ export function OverviewTab({
   const stats = state?.stats;
   const points = state?.points ?? [];
   const rangeMs = range * 60_000;
-  const intervalMs = interval * 1_000;
+  const charts = chartHistory(now, rangeMs, interval * 1_000, 256);
+  const intervalMs = charts.intervalMs;
   const isProbe = state?.mode === 'probe' || host.protocol === 'rdp' || host.protocol === 'vnc';
   const show = (key: OverviewWidgetKey) => visibleWidgets.includes(key);
   const sessionUptimePct = computeSessionUptimePercent(state?.liveSamples, state?.totalSamples);
@@ -79,24 +95,24 @@ export function OverviewTab({
   if (isProbe) {
     const probe = state?.probe;
     return (
-      <div className="nm-content">
-        <div className="nm-chart-grid">
-          <section className="nm-panel-card">
-            <div className="nm-panel-card-head">
-              <div>
-                <h3 className="nm-panel-card-title">{t('probeLatencyTrend')}</h3>
-                <span className="nm-panel-card-sub nm-mono">
+      <M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', px: 16, py: 14 }}>
+        <M.Grid columns={2} gap={12} layout={{ width: '100%' }}>
+          <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+            <M.Stack direction="row" gap={8} align="center" justify="between">
+              <M.Stack direction="col" gap={2}>
+                <M.Text variant="h3" weight="semibold">{t('probeLatencyTrend')}</M.Text>
+                <M.Text variant="mono" size="xs" tone="muted">
                   {(probe?.protocol ?? host.protocol ?? 'rdp').toUpperCase()} :
                   {probe?.port ?? host.port ?? (host.protocol === 'vnc' ? 5900 : 3389)}
                   {probe?.bannerVerified ? ` · ${t('probeBannerVerified')}` : ''}
                   {probe?.bannerDetail ? ` (${probe.bannerDetail})` : ''}
-                </span>
-              </div>
-              <span className={`nm-badge ${probe?.reachable ? 'nm-badge-ok' : 'nm-badge-crit'}`}>
+                </M.Text>
+              </M.Stack>
+              <M.Badge size="sm" tone={probe?.reachable ? 'success' : 'danger'}>
                 {probe?.reachable ? t('probeReachable') : t('probeUnreachable')} · {formatLatency(probe?.rttMs)}
-              </span>
-            </div>
-            <PluginMetricChart
+              </M.Badge>
+            </M.Stack>
+            <M.MetricChart
               variant="area"
               height={170}
               rangeMs={rangeMs}
@@ -118,65 +134,66 @@ export function OverviewTab({
                   label: t('metricLatency'),
                   color: 'sky',
                   unit: 'ms',
-                  points: points.map((p) => ({ at: p.at, value: p.latencyMs })),
+                  points: charts.series(points, (p) => p.latencyMs),
                 },
               ]}
+              layout={{ width: '100%', height: 170 }}
             />
             {rttSummary && (
-              <div className="nm-panel-card-sub nm-mono">
+              <M.Text variant="mono" size="xs" tone="muted">
                 {t('probeRttStats')}: {rttSummary.min} ms / {rttSummary.avg} ms / {rttSummary.max} ms
                 {sessionUptimePct != null ? ` · ${t('metricSessionSla')}: ${sessionUptimePct.toFixed(1)}%` : ''}
-              </div>
+              </M.Text>
             )}
-          </section>
+          </M.Card>
 
-          <section className="nm-panel-card">
-            <h3 className="nm-panel-card-title">{t('hostMetadata')}</h3>
-            <div className="nm-meta-grid">
-              <div className="nm-meta-item">
-                <span className="nm-meta-label">{t('metaAddress')}</span>
-                <span className="nm-meta-val nm-mono">
+          <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+            <M.Text variant="h3" weight="semibold" layout={{ flexShrink: 0 }}>{t('hostMetadata')}</M.Text>
+            <M.Grid columns={2} gap={10} layout={{ width: '100%' }}>
+              <M.Stack direction="col" gap={2}>
+                <M.Text variant="caption" size="xs" tone="muted">{t('metaAddress')}</M.Text>
+                <M.Text variant="mono" size="sm" truncate>
                   {host.hostname || '--'}:{probe?.port ?? host.port ?? (host.protocol === 'vnc' ? 5900 : 3389)}
-                </span>
-              </div>
-              <div className="nm-meta-item">
-                <span className="nm-meta-label">{t('metaOs')}</span>
-                <span className="nm-meta-val">{host.os || (probe?.protocol ?? host.protocol ?? 'RDP').toUpperCase()}</span>
-              </div>
+                </M.Text>
+              </M.Stack>
+              <M.Stack direction="col" gap={2}>
+                <M.Text variant="caption" size="xs" tone="muted">{t('metaOs')}</M.Text>
+                <M.Text variant="body" size="sm" truncate>{host.os || (probe?.protocol ?? host.protocol ?? 'RDP').toUpperCase()}</M.Text>
+              </M.Stack>
               {sessionUptimePct != null && (
-                <div className="nm-meta-item">
-                  <span className="nm-meta-label">{t('metricSessionSla')}</span>
-                  <span className="nm-meta-val nm-mono">{sessionUptimePct.toFixed(2)}%</span>
-                </div>
+                <M.Stack direction="col" gap={2}>
+                  <M.Text variant="caption" size="xs" tone="muted">{t('metricSessionSla')}</M.Text>
+                  <M.Text variant="mono" size="sm">{sessionUptimePct.toFixed(2)}%</M.Text>
+                </M.Stack>
               )}
               {host.group && (
-                <div className="nm-meta-item">
-                  <span className="nm-meta-label">{t('metaGroup')}</span>
-                  <span className="nm-meta-val">{host.group}</span>
-                </div>
+                <M.Stack direction="col" gap={2}>
+                  <M.Text variant="caption" size="xs" tone="muted">{t('metaGroup')}</M.Text>
+                  <M.Text variant="body" size="sm" truncate>{host.group}</M.Text>
+                </M.Stack>
               )}
               {host.tags && host.tags.length > 0 && (
-                <div className="nm-meta-item">
-                  <span className="nm-meta-label">{t('metaTags')}</span>
-                  <div className="nm-badges-row">
+                <M.Stack direction="col" gap={3}>
+                  <M.Text variant="caption" size="xs" tone="muted">{t('metaTags')}</M.Text>
+                  <M.Stack direction="row" gap={4} align="center" wrap>
                     {host.tags.map((tag) => (
-                      <span key={tag} className="nm-badge">
+                      <M.Badge key={tag} size="xs" tone="muted">
                         {tag}
-                      </span>
+                      </M.Badge>
                     ))}
-                  </div>
-                </div>
+                  </M.Stack>
+                </M.Stack>
               )}
-            </div>
+            </M.Grid>
             {host.notes && (
-              <div className="nm-meta-item" style={{ marginTop: 4 }}>
-                <span className="nm-meta-label">{t('metaNotes')}</span>
-                <span className="nm-panel-card-sub">{host.notes}</span>
-              </div>
+              <M.Stack direction="col" gap={2} layout={{ pt: 4, border: 'top' }}>
+                <M.Text variant="caption" size="xs" tone="muted">{t('metaNotes')}</M.Text>
+                <M.Text variant="caption" tone="muted">{host.notes}</M.Text>
+              </M.Stack>
             )}
-          </section>
-        </div>
-      </div>
+          </M.Card>
+        </M.Grid>
+      </M.ScrollArea>
     );
   }
 
@@ -195,594 +212,505 @@ export function OverviewTab({
   const hasCpuBreakdown = points.some((p) => p.cpuUser != null || p.cpuSystem != null);
 
   return (
-    <div className="nm-content">
-      {/* 4 Primary Real-Time Multi-Series Charts */}
-      <div className="nm-chart-grid">
-        {/* CPU Deep Breakdown Chart */}
-        {show('cpuBreakdown') && (
-          <section className="nm-panel-card">
-            <div className="nm-panel-card-head">
-              <div>
-                <h3 className="nm-panel-card-title">{t('metricCpu')}</h3>
-                <span className="nm-panel-card-sub nm-mono">
-                  {stats?.cpuCores ? `${stats.cpuCores}c` : '--'}
-                  {stats?.cpuUser != null ? ` · ${t('cpuUser')} ${stats.cpuUser}%` : ''}
-                  {stats?.cpuSystem != null ? ` · ${t('cpuSystem')} ${stats.cpuSystem}%` : ''}
-                  {stats?.cpuIowait != null ? ` · ${t('cpuIowait')} ${stats.cpuIowait}%` : ''}
-                  {stats?.cpuSteal != null ? ` · ${t('cpuSteal')} ${stats.cpuSteal}%` : ''}
-                </span>
-              </div>
-              <span className="nm-kpi-value nm-mono">{formatPercent(stats?.cpu, 1)}</span>
-            </div>
-            <PluginMetricChart
-              variant={hasCpuBreakdown ? 'line' : 'area'}
-              height={152}
-              rangeMs={rangeMs}
-              intervalMs={intervalMs}
-              endAt={now}
-              min={0}
-              max={100}
-              showGrid
-              showAxes
-              showLegend={hasCpuBreakdown}
-              interactive
-              ariaLabel={t('metricCpu')}
-              thresholds={[
-                { value: thresholds.cpuWarning, tone: 'warning', label: `${thresholds.cpuWarning}%` },
-                { value: thresholds.cpuCritical, tone: 'critical', label: `${thresholds.cpuCritical}%` },
-              ]}
-              series={
-                hasCpuBreakdown
-                  ? [
-                      {
-                        id: 'cpu',
-                        label: t('metricCpu'),
-                        color: 'emerald',
-                        unit: '%',
-                        points: points.map((p) => ({ at: p.at, value: p.cpu })),
-                      },
-                      {
-                        id: 'user',
-                        label: t('cpuUser'),
-                        color: 'sky',
-                        unit: '%',
-                        points: points.map((p) => ({ at: p.at, value: p.cpuUser ?? null })),
-                      },
-                      {
-                        id: 'sys',
-                        label: t('cpuSystem'),
-                        color: 'violet',
-                        unit: '%',
-                        points: points.map((p) => ({ at: p.at, value: p.cpuSystem ?? null })),
-                      },
-                      {
-                        id: 'iowait',
-                        label: t('cpuIowait'),
-                        color: 'amber',
-                        unit: '%',
-                        points: points.map((p) => ({ at: p.at, value: p.cpuIowait ?? null })),
-                      },
-                      {
-                        id: 'steal',
-                        label: t('cpuSteal'),
-                        color: 'rose',
-                        unit: '%',
-                        points: points.map((p) => ({ at: p.at, value: p.cpuSteal ?? null })),
-                      },
-                    ]
-                  : [
-                      {
-                        id: 'cpu',
-                        label: t('metricCpu'),
-                        color: 'emerald',
-                        unit: '%',
-                        points: points.map((p) => ({ at: p.at, value: p.cpu })),
-                      },
-                    ]
-              }
-            />
-            {(stats?.contextSwitchesPerSec != null || stats?.procsRunning != null) && (
-              <div className="nm-micro-grid nm-mono">
-                <div className="nm-micro-pill">
-                  <span className="nm-micro-label">{t('cpuCtxt')}</span>
-                  <span className="nm-micro-val">{formatCompactCount(stats?.contextSwitchesPerSec)}</span>
-                </div>
-                <div className="nm-micro-pill">
-                  <span className="nm-micro-label">{t('cpuIntr')}</span>
-                  <span className="nm-micro-val">{formatCompactCount(stats?.interruptsPerSec)}</span>
-                </div>
-                <div className="nm-micro-pill">
-                  <span className="nm-micro-label">{t('cpuProcs')}</span>
-                  <span className="nm-micro-val">
-                    {stats?.procsRunning ?? '--'} / {stats?.procsBlocked ?? '--'}
-                  </span>
-                </div>
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* Memory, Swap & Linux PSI */}
-        {show('memoryPsi') && (
-          <section className="nm-panel-card">
-            <div className="nm-panel-card-head">
-              <div>
-                <h3 className="nm-panel-card-title">{t('metricMemory')}</h3>
-                <span className="nm-panel-card-sub nm-mono">
-                  {formatMemoryMiB(stats?.memUsed)} / {formatMemoryMiB(stats?.memTotal)}
-                  {stats?.memCached != null ? ` · ${t('memCached')} ${formatMemoryMiB(stats.memCached)}` : ''}
-                  {stats?.memSlab != null ? ` · ${t('memSlab')} ${formatMemoryMiB(stats.memSlab)}` : ''}
-                </span>
-              </div>
-              <span className="nm-kpi-value nm-mono">{formatPercent(memPct, 1)}</span>
-            </div>
-            <PluginMetricChart
-              variant="area"
-              height={152}
-              rangeMs={rangeMs}
-              intervalMs={intervalMs}
-              endAt={now}
-              min={0}
-              max={100}
-              showGrid
-              showAxes
-              showLegend={Boolean(stats?.swapTotal)}
-              interactive
-              ariaLabel={t('metricMemory')}
-              thresholds={[
-                { value: thresholds.memoryWarning, tone: 'warning', label: `${thresholds.memoryWarning}%` },
-                { value: thresholds.memoryCritical, tone: 'critical', label: `${thresholds.memoryCritical}%` },
-              ]}
-              series={[
-                {
-                  id: 'memory',
-                  label: t('metricMemory'),
-                  color: 'sky',
-                  unit: '%',
-                  points: points.map((p) => ({ at: p.at, value: p.memory })),
-                },
-                ...(stats?.swapTotal
-                  ? [
-                      {
-                        id: 'swap',
-                        label: `${t('metricSwap')} (${formatPercent(swapPct, 0)})`,
-                        color: 'amber' as const,
-                        unit: '%' as const,
-                        points: points.map((p) => ({ at: p.at, value: p.swap ?? null })),
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-            {stats?.psi && (
-              <div className="nm-micro-grid nm-mono">
-                <div className="nm-micro-pill">
-                  <span className="nm-micro-label">{t('psiCpu')}</span>
-                  <span className="nm-micro-val">
-                    {stats.psi.cpuSome10?.toFixed(1) ?? '--'}% / {stats.psi.cpuSome60?.toFixed(1) ?? '--'}%
-                  </span>
-                </div>
-                <div className="nm-micro-pill">
-                  <span className="nm-micro-label">{t('psiMem')}</span>
-                  <span className="nm-micro-val">
-                    {stats.psi.memSome10?.toFixed(1) ?? '--'}% / {stats.psi.memFull10?.toFixed(1) ?? '--'}%
-                  </span>
-                </div>
-                <div className="nm-micro-pill">
-                  <span className="nm-micro-label">{t('psiIo')}</span>
-                  <span className="nm-micro-val">
-                    {stats.psi.ioSome10?.toFixed(1) ?? '--'}% / {stats.psi.ioFull10?.toFixed(1) ?? '--'}%
-                  </span>
-                </div>
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* Network RX/TX & TCP Stack */}
-        {show('networkTcp') && (
-          <section className="nm-panel-card">
-            <div className="nm-panel-card-head">
-              <div>
-                <h3 className="nm-panel-card-title">{t('metricNetwork')}</h3>
-                <span className="nm-panel-card-sub nm-mono">
-                  {t('netRx')} {stats?.networkReady ? formatMonitorRate(stats.netRxSpeed) : '--'} ·{' '}
-                  {t('netTx')} {stats?.networkReady ? formatMonitorRate(stats.netTxSpeed) : '--'}
-                </span>
-              </div>
-              <span className="nm-badge nm-badge-info nm-mono">
-                {formatLatency(stats?.latencyMs ?? stats?.responseLatencyMs)}
-              </span>
-            </div>
-            <PluginMetricChart
-              variant="line"
-              height={152}
-              rangeMs={rangeMs}
-              intervalMs={intervalMs}
-              endAt={now}
-              min={0}
-              max="auto"
-              showGrid
-              showAxes
-              showLegend
-              interactive
-              ariaLabel={t('metricNetwork')}
-              series={[
-                {
-                  id: 'rx',
-                  label: t('netRx'),
-                  color: 'cyan',
-                  unit: 'bytes/s',
-                  points: points.map((p) => ({ at: p.at, value: p.rx })),
-                },
-                {
-                  id: 'tx',
-                  label: t('netTx'),
-                  color: 'violet',
-                  unit: 'bytes/s',
-                  points: points.map((p) => ({ at: p.at, value: p.tx })),
-                },
-              ]}
-            />
-            {stats?.networkReady && (
-              <div className="nm-micro-grid nm-mono">
-                <div className="nm-micro-pill">
-                  <span className="nm-micro-label">{t('netPps')}</span>
-                  <span className="nm-micro-val">
-                    ↓{formatCompactCount(stats.netRxPps)} ↑{formatCompactCount(stats.netTxPps)}/s
-                  </span>
-                </div>
-                <div className="nm-micro-pill">
-                  <span className="nm-micro-label">{t('netDrops')}</span>
-                  <span
-                    className="nm-micro-val"
-                    style={{
-                      color:
-                        (stats.netDropsDelta ?? 0) + (stats.netErrorsDelta ?? 0) > 0
-                          ? 'var(--plugin-warn)'
-                          : undefined,
-                    }}
-                  >
-                    {stats.netDropsPerSec != null ? `${stats.netDropsPerSec}/s` : stats.netDropsDelta ?? 0} / {stats.netErrorsDelta ?? 0}
-                  </span>
-                </div>
-                <div className="nm-micro-pill">
-                  <span className="nm-micro-label">{t('tcpRetrans')}</span>
-                  <span className="nm-micro-val">
-                    {stats.tcpRetransmitsPerSec != null ? `${stats.tcpRetransmitsPerSec}/s` : '--'}
-                  </span>
-                </div>
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* Disk I/O, IOPS, %Util & Queue Depth */}
-        {show('diskIoMounts') && (
-          <section className="nm-panel-card">
-            <div className="nm-panel-card-head">
-              <div>
-                <h3 className="nm-panel-card-title">{t('metricDiskIo')}</h3>
-                <span className="nm-panel-card-sub nm-mono">
-                  {t('diskRead')} {formatMonitorRate(stats?.diskReadSpeed)} ·{' '}
-                  {t('diskWrite')} {formatMonitorRate(stats?.diskWriteSpeed)}
-                </span>
-              </div>
-              <span className="nm-badge nm-mono">{formatPercent(stats?.diskPercent, 0)} /</span>
-            </div>
-            <PluginMetricChart
-              variant="line"
-              height={152}
-              rangeMs={rangeMs}
-              intervalMs={intervalMs}
-              endAt={now}
-              min={0}
-              max="auto"
-              showGrid
-              showAxes
-              showLegend
-              interactive
-              ariaLabel={t('metricDiskIo')}
-              series={[
-                {
-                  id: 'diskRead',
-                  label: t('diskRead'),
-                  color: 'emerald',
-                  unit: 'bytes/s',
-                  points: points.map((p) => ({ at: p.at, value: p.diskRead })),
-                },
-                {
-                  id: 'diskWrite',
-                  label: t('diskWrite'),
-                  color: 'amber',
-                  unit: 'bytes/s',
-                  points: points.map((p) => ({ at: p.at, value: p.diskWrite })),
-                },
-              ]}
-            />
-            {(stats?.diskReadIops != null || stats?.diskUtilPercent != null) && (
-              <div className="nm-micro-grid nm-mono">
-                <div className="nm-micro-pill">
-                  <span className="nm-micro-label">{t('diskIops')}</span>
-                  <span className="nm-micro-val">{formatIops(stats?.diskReadIops, stats?.diskWriteIops)}</span>
-                </div>
-                <div className="nm-micro-pill">
-                  <span className="nm-micro-label">{t('diskUtil')}</span>
-                  <span className="nm-micro-val">
-                    {formatPercent(stats?.diskUtilPercent, 0)} · Q={stats?.diskQueueDepth ?? 0}
-                  </span>
-                </div>
-              </div>
-            )}
-          </section>
-        )}
-      </div>
-
-      {/* Per-Core CPU Heatmap Matrix */}
-      {show('perCore') && stats && stats.cpuPerCore.length > 0 && (
-        <section className="nm-panel-card" style={{ marginBottom: 14 }}>
-          <div className="nm-panel-card-head">
-            <h3 className="nm-panel-card-title">{t('cpuPerCore')}</h3>
-            <span className="nm-panel-card-sub nm-mono">
-              {t('metricLoad')}: {formatLoadAverage(stats.loadAverage)}
-            </span>
-          </div>
-          <div className="nm-core-grid">
-            {stats.cpuPerCore.map((val, i) => (
-              <div key={i} className={coreHeatmapClass(val, thresholds.cpuWarning, thresholds.cpuCritical)}>
-                <div className="nm-core-top nm-mono">
-                  <span>C{i}</span>
-                  <strong>{val}%</strong>
-                </div>
-                <div className="nm-bar-track">
-                  <div
-                    className={
-                      val >= thresholds.cpuCritical
-                        ? 'nm-bar-fill nm-bar-crit'
-                        : val >= thresholds.cpuWarning
-                          ? 'nm-bar-fill nm-bar-warn'
-                          : 'nm-bar-fill nm-bar-ok'
-                    }
-                    style={{ width: `${Math.max(0, Math.min(100, val))}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Disk Mounts + Inodes | System Security + GPU & Thermals */}
-      <div className="nm-two-col">
-        {show('diskIoMounts') && (
-          <section className="nm-panel-card">
-            <div className="nm-panel-card-head">
-              <h3 className="nm-panel-card-title">{t('diskMounts')}</h3>
-              <span className="nm-panel-card-sub nm-mono">{stats?.disks.length ?? 0} mounts</span>
-            </div>
-            <div className="nm-disk-list">
-              {diskLayout.rows.map((row, idx) => {
-                if (row.kind === 'system') {
-                  return (
-                    <button
-                      key={`sys-${idx}`}
-                      type="button"
-                      className="nm-btn"
-                      style={{ justifyContent: 'space-between', width: '100%' }}
-                      disabled={diskLayout.forcedExpanded}
-                      onClick={() => setShowSystemDisks((v) => !v)}
-                    >
-                      <span>
-                        {t('systemDisks')} ({row.count}) {row.alert ? '!' : ''}
-                      </span>
-                      <span>{row.expanded ? t('hideSystemDisks') : t('showSystemDisks')}</span>
-                    </button>
-                  );
+    <M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', px: 16, py: 14 }}>
+      <M.Stack direction="col" gap={12} layout={{ width: '100%' }}>
+        {/* 4 Primary Real-Time Multi-Series Charts */}
+        <M.Grid columns={2} gap={12} layout={{ width: '100%' }}>
+          {/* CPU Deep Breakdown Chart */}
+          {show('cpuBreakdown') && (
+            <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+              <M.Stack direction="row" gap={8} align="center" justify="between">
+                <M.Stack direction="col" gap={2} layout={{ flex: 1, minWidth: 0 }}>
+                  <M.Text variant="h3" weight="semibold">{t('metricCpu')}</M.Text>
+                  <M.Text variant="mono" size="xs" tone="muted" truncate>
+                    {stats?.cpuCores ? `${stats.cpuCores}c` : '--'}
+                    {stats?.cpuUser != null ? ` · ${t('cpuUser')} ${stats.cpuUser}%` : ''}
+                    {stats?.cpuSystem != null ? ` · ${t('cpuSystem')} ${stats.cpuSystem}%` : ''}
+                    {stats?.cpuIowait != null ? ` · ${t('cpuIowait')} ${stats.cpuIowait}%` : ''}
+                    {stats?.cpuSteal != null ? ` · ${t('cpuSteal')} ${stats.cpuSteal}%` : ''}
+                  </M.Text>
+                </M.Stack>
+                <M.Text variant="mono" size="lg" weight="semibold" layout={{ flexShrink: 0 }}>{formatPercent(stats?.cpu, 1)}</M.Text>
+              </M.Stack>
+              <M.MetricChart
+                variant={hasCpuBreakdown ? 'line' : 'area'}
+                height={152}
+                rangeMs={rangeMs}
+                intervalMs={intervalMs}
+                endAt={now}
+                min={0}
+                max={100}
+                showGrid
+                showAxes
+                showLegend={hasCpuBreakdown}
+                interactive
+                ariaLabel={t('metricCpu')}
+                thresholds={[
+                  { value: thresholds.cpuWarning, tone: 'warning', label: `${thresholds.cpuWarning}%` },
+                  { value: thresholds.cpuCritical, tone: 'critical', label: `${thresholds.cpuCritical}%` },
+                ]}
+                series={
+                  hasCpuBreakdown
+                    ? [
+                        { id: 'cpu', label: t('metricCpu'), color: 'emerald', unit: '%', points: charts.series(points, (p) => p.cpu) },
+                        { id: 'user', label: t('cpuUser'), color: 'sky', unit: '%', points: charts.series(points, (p) => p.cpuUser ?? null) },
+                        { id: 'sys', label: t('cpuSystem'), color: 'violet', unit: '%', points: charts.series(points, (p) => p.cpuSystem ?? null) },
+                        { id: 'iowait', label: t('cpuIowait'), color: 'amber', unit: '%', points: charts.series(points, (p) => p.cpuIowait ?? null) },
+                        { id: 'steal', label: t('cpuSteal'), color: 'rose', unit: '%', points: charts.series(points, (p) => p.cpuSteal ?? null) },
+                      ]
+                    : [
+                        { id: 'cpu', label: t('metricCpu'), color: 'emerald', unit: '%', points: charts.series(points, (p) => p.cpu) },
+                      ]
                 }
-                const pct = row.disk.percent ?? 0;
-                return (
-                  <div key={row.disk.mountPoint} className={`nm-disk-row ${row.alert ? 'nm-disk-row-alert' : ''}`}>
-                    <div className="nm-disk-head">
-                      <span className="nm-disk-mount nm-mono">{row.disk.mountPoint}</span>
-                      <span className="nm-mono">
-                        {formatDiskGiB(row.disk.used)} / {formatDiskGiB(row.disk.total)} ({formatPercent(row.disk.percent, 0)})
-                      </span>
-                    </div>
-                    <div className="nm-bar-track">
-                      <div
-                        className={
-                          pct >= thresholds.diskCritical
-                            ? 'nm-bar-fill nm-bar-crit'
-                            : pct >= thresholds.diskWarning
-                              ? 'nm-bar-fill nm-bar-warn'
-                              : 'nm-bar-fill nm-bar-sky'
-                        }
-                        style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
-                      />
-                    </div>
-                    {(row.disk.filesystemType || row.disk.diskReadSpeed != null || row.disk.inodePercent != null) && (
-                      <div className="nm-disk-meta nm-mono">
-                        {row.disk.filesystemType && <span>{row.disk.filesystemType}</span>}
-                        {row.disk.inodePercent != null && (
-                          <span
-                            style={{
-                              color:
-                                row.disk.inodePercent >= thresholds.inodeCritical
-                                  ? 'var(--plugin-crit)'
-                                  : row.disk.inodePercent >= thresholds.inodeWarning
-                                    ? 'var(--plugin-warn)'
-                                    : undefined,
-                            }}
-                          >
-                            {t('inodesLabel')}: {row.disk.inodePercent}%
-                          </span>
-                        )}
-                        {row.disk.diskReadSpeed != null && (
-                          <span>
-                            R: {formatMonitorRate(row.disk.diskReadSpeed)} · W: {formatMonitorRate(row.disk.diskWriteSpeed)}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {show('systemSecurity') && (
-            <section className="nm-panel-card">
-              <div className="nm-panel-card-head">
-                <h3 className="nm-panel-card-title">{t('hostMetadata')}</h3>
-                <div className="nm-toolbar-group">
-                  {sessionUptimePct != null && (
-                    <span className="nm-badge nm-badge-ok nm-mono">
-                      SLA {sessionUptimePct.toFixed(1)}%
-                    </span>
-                  )}
-                  {stats?.activeUsers != null && (
-                    <span className="nm-badge nm-mono">
-                      {t('activeUsersLabel')}: {stats.activeUsers}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div className="nm-meta-grid">
-                <div className="nm-meta-item">
-                  <span className="nm-meta-label">{t('metaHostname')}</span>
-                  <span className="nm-meta-val nm-mono">{stats?.hostname || host.hostname || '--'}</span>
-                </div>
-                <div className="nm-meta-item">
-                  <span className="nm-meta-label">{t('metaAddress')}</span>
-                  <span className="nm-meta-val nm-mono">
-                    {host.username ? `${host.username}@` : ''}
-                    {host.hostname || '--'}
-                    {host.port ? `:${host.port}` : ''}
-                  </span>
-                </div>
-                <div className="nm-meta-item">
-                  <span className="nm-meta-label">{t('metaOs')}</span>
-                  <span className="nm-meta-val">{stats?.osName || host.os || '--'}</span>
-                </div>
-                <div className="nm-meta-item">
-                  <span className="nm-meta-label">{t('metaKernel')}</span>
-                  <span className="nm-meta-val nm-mono">{stats?.kernelRelease || '--'}</span>
-                </div>
-                <div className="nm-meta-item">
-                  <span className="nm-meta-label">{t('metricUptime')}</span>
-                  <span className="nm-meta-val nm-mono">{formatUptime(stats?.uptimeSeconds, locale)}</span>
-                </div>
-                <div className="nm-meta-item">
-                  <span className="nm-meta-label">{t('metricLoad')}</span>
-                  <span className="nm-meta-val nm-mono">{formatLoadAverage(stats?.loadAverage)}</span>
-                </div>
-                {(state?.sessionRxBytes || state?.sessionTxBytes) ? (
-                  <div className="nm-meta-item">
-                    <span className="nm-meta-label">{t('metricSessionTransfer')}</span>
-                    <span className="nm-meta-val nm-mono">
-                      ↓{formatBytes(state.sessionRxBytes ?? 0)} · ↑{formatBytes(state.sessionTxBytes ?? 0)}
-                    </span>
-                  </div>
-                ) : null}
-              </div>
-              {stats?.fdUsed != null && stats?.fdMax != null && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <div className="nm-disk-head nm-mono">
-                    <span className="nm-meta-label">{t('openFds')}</span>
-                    <span>
-                      {formatCompactCount(stats.fdUsed)} / {formatCompactCount(stats.fdMax)} ({formatPercent(fdPct, 1)})
-                    </span>
-                  </div>
-                  <div className="nm-bar-track">
-                    <div
-                      className={(fdPct ?? 0) >= 80 ? 'nm-bar-fill nm-bar-warn' : 'nm-bar-fill nm-bar-sky'}
-                      style={{ width: `${Math.max(1, Math.min(100, fdPct ?? 0))}%` }}
-                    />
-                  </div>
-                </div>
+                layout={{ width: '100%', height: 152 }}
+              />
+              {(stats?.contextSwitchesPerSec != null || stats?.procsRunning != null) && (
+                <M.Grid columns={3} gap={6} layout={{ width: '100%' }}>
+                  <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('cpuCtxt')}</M.Text>
+                    <M.Text variant="mono" size="sm" weight="semibold">{formatCompactCount(stats?.contextSwitchesPerSec)}</M.Text>
+                  </M.Box>
+                  <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('cpuIntr')}</M.Text>
+                    <M.Text variant="mono" size="sm" weight="semibold">{formatCompactCount(stats?.interruptsPerSec)}</M.Text>
+                  </M.Box>
+                  <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('cpuProcs')}</M.Text>
+                    <M.Text variant="mono" size="sm" weight="semibold">
+                      {stats?.procsRunning ?? '--'} / {stats?.procsBlocked ?? '--'}
+                    </M.Text>
+                  </M.Box>
+                </M.Grid>
               )}
-              {host.notes && (
-                <div className="nm-meta-item">
-                  <span className="nm-meta-label">{t('metaNotes')}</span>
-                  <span className="nm-panel-card-sub">{host.notes}</span>
-                </div>
-              )}
-            </section>
+            </M.Card>
           )}
 
-          {show('gpuThermals') &&
-            ((stats?.gpus && stats.gpus.length > 0) || (stats?.thermals && stats.thermals.length > 0)) && (
-              <section className="nm-panel-card">
-                <h3 className="nm-panel-card-title">
-                  {stats?.gpus.length ? t('metricGpu') : t('metricThermals')}
-                </h3>
-                {stats?.gpus.map((gpu) => {
-                  const vramPct = formatMemoryPercent(gpu.memoryUsed, gpu.memoryTotal);
+          {/* Memory, Swap & Linux PSI */}
+          {show('memoryPsi') && (
+            <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+              <M.Stack direction="row" gap={8} align="center" justify="between">
+                <M.Stack direction="col" gap={2} layout={{ flex: 1, minWidth: 0 }}>
+                  <M.Text variant="h3" weight="semibold">{t('metricMemory')}</M.Text>
+                  <M.Text variant="mono" size="xs" tone="muted" truncate>
+                    {formatMemoryMiB(stats?.memUsed)} / {formatMemoryMiB(stats?.memTotal)}
+                    {stats?.memCached != null ? ` · ${t('memCached')} ${formatMemoryMiB(stats.memCached)}` : ''}
+                    {stats?.memSlab != null ? ` · ${t('memSlab')} ${formatMemoryMiB(stats.memSlab)}` : ''}
+                  </M.Text>
+                </M.Stack>
+                <M.Text variant="mono" size="lg" weight="semibold" layout={{ flexShrink: 0 }}>{formatPercent(memPct, 1)}</M.Text>
+              </M.Stack>
+              <M.MetricChart
+                variant="area"
+                height={152}
+                rangeMs={rangeMs}
+                intervalMs={intervalMs}
+                endAt={now}
+                min={0}
+                max={100}
+                showGrid
+                showAxes
+                showLegend={Boolean(stats?.swapTotal)}
+                interactive
+                ariaLabel={t('metricMemory')}
+                thresholds={[
+                  { value: thresholds.memoryWarning, tone: 'warning', label: `${thresholds.memoryWarning}%` },
+                  { value: thresholds.memoryCritical, tone: 'critical', label: `${thresholds.memoryCritical}%` },
+                ]}
+                series={[
+                  { id: 'memory', label: t('metricMemory'), color: 'sky', unit: '%', points: charts.series(points, (p) => p.memory) },
+                  ...(stats?.swapTotal
+                    ? [
+                        {
+                          id: 'swap',
+                          label: `${t('metricSwap')} (${formatPercent(swapPct, 0)})`,
+                          color: 'amber' as const,
+                          unit: '%' as const,
+                          points: charts.series(points, (p) => p.swap ?? null),
+                        },
+                      ]
+                    : []),
+                ]}
+                layout={{ width: '100%', height: 152 }}
+              />
+              {stats?.psi && (
+                <M.Grid columns={3} gap={6} layout={{ width: '100%' }}>
+                  <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('psiCpu')}</M.Text>
+                    <M.Text variant="mono" size="sm" weight="semibold">
+                      {stats.psi.cpuSome10?.toFixed(1) ?? '--'}% / {stats.psi.cpuSome60?.toFixed(1) ?? '--'}%
+                    </M.Text>
+                  </M.Box>
+                  <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('psiMem')}</M.Text>
+                    <M.Text variant="mono" size="sm" weight="semibold">
+                      {stats.psi.memSome10?.toFixed(1) ?? '--'}% / {stats.psi.memFull10?.toFixed(1) ?? '--'}%
+                    </M.Text>
+                  </M.Box>
+                  <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('psiIo')}</M.Text>
+                    <M.Text variant="mono" size="sm" weight="semibold">
+                      {stats.psi.ioSome10?.toFixed(1) ?? '--'}% / {stats.psi.ioFull10?.toFixed(1) ?? '--'}%
+                    </M.Text>
+                  </M.Box>
+                </M.Grid>
+              )}
+            </M.Card>
+          )}
+
+          {/* Network RX/TX & TCP Stack */}
+          {show('networkTcp') && (
+            <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+              <M.Stack direction="row" gap={8} align="center" justify="between">
+                <M.Stack direction="col" gap={2} layout={{ flex: 1, minWidth: 0 }}>
+                  <M.Text variant="h3" weight="semibold">{t('metricNetwork')}</M.Text>
+                  <M.Text variant="mono" size="xs" tone="muted" truncate>
+                    {t('netRx')} {stats?.networkReady ? formatMonitorRate(stats.netRxSpeed) : '--'} ·{' '}
+                    {t('netTx')} {stats?.networkReady ? formatMonitorRate(stats.netTxSpeed) : '--'}
+                  </M.Text>
+                </M.Stack>
+                <M.Badge size="sm" tone="muted">
+                  {formatLatency(stats?.latencyMs ?? stats?.responseLatencyMs)}
+                </M.Badge>
+              </M.Stack>
+              <M.MetricChart
+                variant="line"
+                height={152}
+                rangeMs={rangeMs}
+                intervalMs={intervalMs}
+                endAt={now}
+                min={0}
+                max="auto"
+                showGrid
+                showAxes
+                showLegend
+                interactive
+                ariaLabel={t('metricNetwork')}
+                series={[
+                  { id: 'rx', label: t('netRx'), color: 'cyan', unit: 'bytes/s', points: charts.series(points, (p) => p.rx) },
+                  { id: 'tx', label: t('netTx'), color: 'violet', unit: 'bytes/s', points: charts.series(points, (p) => p.tx) },
+                ]}
+                layout={{ width: '100%', height: 152 }}
+              />
+              {stats?.networkReady && (
+                <M.Grid columns={3} gap={6} layout={{ width: '100%' }}>
+                  <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('netPps')}</M.Text>
+                    <M.Text variant="mono" size="sm" weight="semibold">
+                      ↓{formatCompactCount(stats.netRxPps)} ↑{formatCompactCount(stats.netTxPps)}/s
+                    </M.Text>
+                  </M.Box>
+                  <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('netDrops')}</M.Text>
+                    <M.Text variant="mono" size="sm" weight="semibold">
+                      {stats.netDropsPerSec != null ? `${stats.netDropsPerSec}/s` : stats.netDropsDelta ?? 0} / {stats.netErrorsDelta ?? 0}
+                    </M.Text>
+                  </M.Box>
+                  <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('tcpRetrans')}</M.Text>
+                    <M.Text variant="mono" size="sm" weight="semibold">
+                      {stats.tcpRetransmitsPerSec != null ? `${stats.tcpRetransmitsPerSec}/s` : '--'}
+                    </M.Text>
+                  </M.Box>
+                </M.Grid>
+              )}
+            </M.Card>
+          )}
+
+          {/* Disk I/O, IOPS, %Util & Queue Depth */}
+          {show('diskIoMounts') && (
+            <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+              <M.Stack direction="row" gap={8} align="center" justify="between">
+                <M.Stack direction="col" gap={2} layout={{ flex: 1, minWidth: 0 }}>
+                  <M.Text variant="h3" weight="semibold">{t('metricDiskIo')}</M.Text>
+                  <M.Text variant="mono" size="xs" tone="muted" truncate>
+                    {t('diskRead')} {formatMonitorRate(stats?.diskReadSpeed)} ·{' '}
+                    {t('diskWrite')} {formatMonitorRate(stats?.diskWriteSpeed)}
+                  </M.Text>
+                </M.Stack>
+                <M.Badge size="sm" tone="muted">{formatPercent(stats?.diskPercent, 0)} /</M.Badge>
+              </M.Stack>
+              <M.MetricChart
+                variant="line"
+                height={152}
+                rangeMs={rangeMs}
+                intervalMs={intervalMs}
+                endAt={now}
+                min={0}
+                max="auto"
+                showGrid
+                showAxes
+                showLegend
+                interactive
+                ariaLabel={t('metricDiskIo')}
+                series={[
+                  { id: 'diskRead', label: t('diskRead'), color: 'emerald', unit: 'bytes/s', points: charts.series(points, (p) => p.diskRead) },
+                  { id: 'diskWrite', label: t('diskWrite'), color: 'amber', unit: 'bytes/s', points: charts.series(points, (p) => p.diskWrite) },
+                ]}
+                layout={{ width: '100%', height: 152 }}
+              />
+              {(stats?.diskReadIops != null || stats?.diskUtilPercent != null) && (
+                <M.Grid columns={2} gap={6} layout={{ width: '100%' }}>
+                  <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('diskIops')}</M.Text>
+                    <M.Text variant="mono" size="sm" weight="semibold">{formatIops(stats?.diskReadIops, stats?.diskWriteIops)}</M.Text>
+                  </M.Box>
+                  <M.Box surface="subtle" radius="sm" layout={{ px: 8, py: 6, gap: 2 }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('diskUtil')}</M.Text>
+                    <M.Text variant="mono" size="sm" weight="semibold">
+                      {formatPercent(stats?.diskUtilPercent, 0)} · Q={stats?.diskQueueDepth ?? 0}
+                    </M.Text>
+                  </M.Box>
+                </M.Grid>
+              )}
+            </M.Card>
+          )}
+        </M.Grid>
+
+        {/* Per-Core CPU Heatmap Matrix */}
+        {show('perCore') && stats && stats.cpuPerCore.length > 0 && (
+          <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+            <M.Stack direction="row" gap={8} align="center" justify="between">
+              <M.Text variant="h3" weight="semibold">{t('cpuPerCore')}</M.Text>
+              <M.Text variant="mono" size="xs" tone="muted">
+                {t('metricLoad')}: {formatLoadAverage(stats.loadAverage)}
+              </M.Text>
+            </M.Stack>
+            <M.Grid columns={8} gap={6} layout={{ width: '100%' }}>
+              {stats.cpuPerCore.map((val, i) => (
+                <M.Box key={i} layout={{ p: 7, gap: 4, radius: 'sm', surface: coreSurface(val, thresholds.cpuWarning, thresholds.cpuCritical) }}>
+                  <M.Stack direction="row" gap={4} align="center" justify="between">
+                    <M.Text variant="mono" size="xs" tone="muted">C{i}</M.Text>
+                    <M.Text variant="mono" size="xs" weight="semibold">{val}%</M.Text>
+                  </M.Stack>
+                  <M.Box surface="muted" radius="full" layout={{ width: '100%', height: 4 }} overflow="hidden">
+                    <M.Box radius="full" layout={{ height: 4, width: `${Math.round(Math.max(0, Math.min(100, val)))}%`, surface: coreBarSurface(val, thresholds.cpuWarning, thresholds.cpuCritical) }} />
+                  </M.Box>
+                </M.Box>
+              ))}
+            </M.Grid>
+          </M.Card>
+        )}
+
+        {/* Disk Mounts + Inodes | System Security + GPU & Thermals */}
+        <M.Grid columns={2} gap={12} layout={{ width: '100%' }}>
+          {show('diskIoMounts') && (
+            <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+              <M.Stack direction="row" gap={8} align="center" justify="between">
+                <M.Text variant="h3" weight="semibold">{t('diskMounts')}</M.Text>
+                <M.Text variant="mono" size="xs" tone="muted">{stats?.disks.length ?? 0} mounts</M.Text>
+              </M.Stack>
+              <M.Stack direction="col" gap={6}>
+                {diskLayout.rows.map((row, idx) => {
+                  if (row.kind === 'system') {
+                    return (
+                      <M.Button key={`sys-${idx}`} onClick={() => setShowSystemDisks((v) => !v)} disabled={diskLayout.forcedExpanded} size="xs" variant="secondary" layout={{ width: '100%' }}>
+                        <M.Stack direction="row" align="center" justify="between" layout={{ width: '100%', flex: 1 }}>
+                          <M.Text variant="caption">
+                            {t('systemDisks')} ({row.count}) {row.alert ? '!' : ''}
+                          </M.Text>
+                          <M.Text variant="caption" tone="muted">{row.expanded ? t('hideSystemDisks') : t('showSystemDisks')}</M.Text>
+                        </M.Stack>
+                      </M.Button>
+                    );
+                  }
+                  const pct = row.disk.percent ?? 0;
+                  const isAlert = pct >= thresholds.diskCritical || (row.disk.inodePercent ?? 0) >= thresholds.inodeCritical;
                   return (
-                    <div key={gpu.index} className="nm-gpu-card">
-                      <div className="nm-disk-head">
-                        <span className="nm-disk-mount">
-                          GPU {gpu.index} · {gpu.name}
-                        </span>
-                        <span className="nm-mono">{formatPercent(gpu.utilization, 0)}</span>
-                      </div>
-                      <div className="nm-bar-track">
-                        <div
-                          className="nm-bar-fill nm-bar-violet"
-                          style={{ width: `${Math.max(0, Math.min(100, gpu.utilization ?? 0))}%` }}
-                        />
-                      </div>
-                      <div className="nm-disk-meta nm-mono">
-                        <span>
-                          {t('gpuVram')}: {formatMemoryMiB(gpu.memoryUsed)} / {formatMemoryMiB(gpu.memoryTotal)} ({formatPercent(vramPct, 0)})
-                        </span>
-                        {gpu.temperatureC != null && (
-                          <span>
-                            {t('gpuTemp')}: {gpu.temperatureC}°C
-                          </span>
-                        )}
-                        {gpu.powerWatts != null && (
-                          <span>
-                            {t('gpuPower')}: {gpu.powerWatts.toFixed(1)}W
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                    <M.Box key={row.disk.mountPoint} surface={isAlert ? 'danger-soft' : 'subtle'} radius="sm" layout={{ px: 10, py: 8, gap: 5 }}>
+                      <M.Stack direction="row" gap={8} align="center" justify="between">
+                        <M.Text variant="mono" size="sm" weight="semibold" truncate>{row.disk.mountPoint}</M.Text>
+                        <M.Text variant="mono" size="xs" tone="muted" layout={{ flexShrink: 0 }}>
+                          {formatDiskGiB(row.disk.used)} / {formatDiskGiB(row.disk.total)} ({formatPercent(row.disk.percent, 0)})
+                        </M.Text>
+                      </M.Stack>
+                      <M.Box surface="muted" radius="full" layout={{ width: '100%', height: 4 }} overflow="hidden">
+                        <M.Box radius="full" layout={{ height: 4, width: `${Math.round(Math.max(0, Math.min(100, pct)))}%`, surface: diskBarSurface(pct, thresholds.diskWarning, thresholds.diskCritical) }} />
+                      </M.Box>
+                      {(row.disk.filesystemType || row.disk.diskReadSpeed != null || row.disk.inodePercent != null) && (
+                        <M.Stack direction="row" gap={10} align="center" wrap>
+                          {row.disk.filesystemType && <M.Text variant="mono" size="xs" tone="muted">{row.disk.filesystemType}</M.Text>}
+                          {row.disk.inodePercent != null && (
+                            <M.Text variant="mono" size="xs" tone="muted">
+                              {t('inodesLabel')}: {row.disk.inodePercent}%
+                            </M.Text>
+                          )}
+                          {row.disk.diskReadSpeed != null && (
+                            <M.Text variant="mono" size="xs" tone="muted">
+                              R: {formatMonitorRate(row.disk.diskReadSpeed)} · W: {formatMonitorRate(row.disk.diskWriteSpeed)}
+                            </M.Text>
+                          )}
+                        </M.Stack>
+                      )}
+                    </M.Box>
                   );
                 })}
+              </M.Stack>
+            </M.Card>
+          )}
 
-                {stats?.thermals && stats.thermals.length > 0 && (
-                  <div>
-                    <div className="nm-meta-label" style={{ marginBottom: 6 }}>
-                      {t('metricThermals')}
-                    </div>
-                    <div className="nm-thermal-grid">
-                      {stats.thermals.map((sensor) => (
-                        <span key={sensor.id} className="nm-thermal-chip nm-mono">
-                          <span>{sensor.label}</span>
-                          <strong
-                            style={{
-                              color:
-                                sensor.temperatureC >= 85
-                                  ? 'var(--plugin-crit)'
-                                  : sensor.temperatureC >= 70
-                                    ? 'var(--plugin-warn)'
-                                    : 'var(--plugin-ok)',
-                            }}
-                          >
-                            {sensor.temperatureC.toFixed(1)}°C
-                          </strong>
-                        </span>
-                      ))}
-                    </div>
-                  </div>
+          <M.Stack direction="col" gap={12} layout={{ width: '100%' }}>
+            {show('systemSecurity') && (
+              <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+                <M.Stack direction="row" gap={8} align="center" justify="between">
+                  <M.Text variant="h3" weight="semibold" layout={{ flexShrink: 0 }}>{t('hostMetadata')}</M.Text>
+                  <M.Stack direction="row" gap={6} align="center" wrap>
+                    {sessionUptimePct != null && (
+                      <M.Badge size="xs" tone="success">
+                        SLA {sessionUptimePct.toFixed(1)}%
+                      </M.Badge>
+                    )}
+                    {stats?.activeUsers != null && (
+                      <M.Badge size="xs" tone="muted">
+                        {t('activeUsersLabel')}: {stats.activeUsers}
+                      </M.Badge>
+                    )}
+                  </M.Stack>
+                </M.Stack>
+                <M.Grid columns={2} gap={10} layout={{ width: '100%' }}>
+                  <M.Stack direction="col" gap={2}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('metaHostname')}</M.Text>
+                    <M.Text variant="mono" size="sm" truncate>{stats?.hostname || host.hostname || '--'}</M.Text>
+                  </M.Stack>
+                  <M.Stack direction="col" gap={2}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('metaAddress')}</M.Text>
+                    <M.Text variant="mono" size="sm" truncate>
+                      {host.username ? `${host.username}@` : ''}
+                      {host.hostname || '--'}
+                      {host.port ? `:${host.port}` : ''}
+                    </M.Text>
+                  </M.Stack>
+                  <M.Stack direction="col" gap={2}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('metaOs')}</M.Text>
+                    <M.Text variant="body" size="sm" truncate>{stats?.osName || host.os || '--'}</M.Text>
+                  </M.Stack>
+                  <M.Stack direction="col" gap={2}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('metaKernel')}</M.Text>
+                    <M.Text variant="mono" size="sm" truncate>{stats?.kernelRelease || '--'}</M.Text>
+                  </M.Stack>
+                  <M.Stack direction="col" gap={2}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('metricUptime')}</M.Text>
+                    <M.Text variant="mono" size="sm">{formatUptime(stats?.uptimeSeconds, locale)}</M.Text>
+                  </M.Stack>
+                  <M.Stack direction="col" gap={2}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('metricLoad')}</M.Text>
+                    <M.Text variant="mono" size="sm">{formatLoadAverage(stats?.loadAverage)}</M.Text>
+                  </M.Stack>
+                  {(state?.sessionRxBytes || state?.sessionTxBytes) ? (
+                    <M.Stack direction="col" gap={2}>
+                      <M.Text variant="caption" size="xs" tone="muted">{t('metricSessionTransfer')}</M.Text>
+                      <M.Text variant="mono" size="sm">
+                        ↓{formatBytes(state.sessionRxBytes ?? 0)} · ↑{formatBytes(state.sessionTxBytes ?? 0)}
+                      </M.Text>
+                    </M.Stack>
+                  ) : null}
+                </M.Grid>
+                {stats?.fdUsed != null && stats?.fdMax != null && (
+                  <M.Stack direction="col" gap={5} layout={{ pt: 4, border: 'top' }}>
+                    <M.Stack direction="row" gap={8} align="center" justify="between">
+                      <M.Text variant="caption" size="xs" tone="muted">{t('openFds')}</M.Text>
+                      <M.Text variant="mono" size="xs">
+                        {formatCompactCount(stats.fdUsed)} / {formatCompactCount(stats.fdMax)} ({formatPercent(fdPct, 1)})
+                      </M.Text>
+                    </M.Stack>
+                    <M.Box surface="muted" radius="full" layout={{ width: '100%', height: 4 }} overflow="hidden">
+                      <M.Box radius="full" layout={{ height: 4, width: `${Math.round(Math.max(1, Math.min(100, fdPct ?? 0)))}%`, surface: 'primary' }} />
+                    </M.Box>
+                  </M.Stack>
                 )}
-              </section>
+                {host.notes && (
+                  <M.Stack direction="col" gap={2} layout={{ pt: 4, border: 'top' }}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('metaNotes')}</M.Text>
+                    <M.Text variant="caption" tone="muted">{host.notes}</M.Text>
+                  </M.Stack>
+                )}
+              </M.Card>
             )}
-        </div>
-      </div>
-    </div>
+
+            {show('gpuThermals') &&
+              ((stats?.gpus && stats.gpus.length > 0) || (stats?.thermals && stats.thermals.length > 0)) && (
+                <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+                  <M.Text variant="h3" weight="semibold">
+                    {stats?.gpus.length ? t('metricGpu') : t('metricThermals')}
+                  </M.Text>
+                  {stats?.gpu != null && (
+                    <M.MetricChart
+                      variant="area"
+                      height={152}
+                      rangeMs={rangeMs}
+                      intervalMs={intervalMs}
+                      endAt={now}
+                      min={0}
+                      max={100}
+                      showGrid
+                      showAxes
+                      interactive
+                      ariaLabel={t('metricGpu')}
+                      series={[
+                        {
+                          id: 'gpu',
+                          label: t('metricGpu'),
+                          color: 'sky',
+                          unit: '%',
+                          points: charts.series(points, (p) => ('gpu' in p && typeof p.gpu === 'number' ? p.gpu : null)),
+                        },
+                      ]}
+                      layout={{ width: '100%', height: 152 }}
+                    />
+                  )}
+                  {stats?.gpus.map((gpu) => {
+                    const vramPct = formatMemoryPercent(gpu.memoryUsed, gpu.memoryTotal);
+                    return (
+                      <M.Box key={gpu.index} surface="subtle" radius="sm" layout={{ p: 10, gap: 6 }}>
+                        <M.Stack direction="row" gap={8} align="center" justify="between">
+                          <M.Text variant="body" size="sm" weight="semibold" truncate>
+                            GPU {gpu.index} · {gpu.name}
+                          </M.Text>
+                          <M.Text variant="mono" size="sm" weight="semibold" layout={{ flexShrink: 0 }}>{formatPercent(gpu.utilization, 0)}</M.Text>
+                        </M.Stack>
+                        <M.Box surface="muted" radius="full" layout={{ width: '100%', height: 4 }} overflow="hidden">
+                          <M.Box radius="full" layout={{ height: 4, width: `${Math.round(Math.max(0, Math.min(100, gpu.utilization ?? 0)))}%`, surface: 'primary' }} />
+                        </M.Box>
+                        <M.Stack direction="row" gap={10} align="center" wrap>
+                          <M.Text variant="mono" size="xs" tone="muted">
+                            {t('gpuVram')}: {formatMemoryMiB(gpu.memoryUsed)} / {formatMemoryMiB(gpu.memoryTotal)} ({formatPercent(vramPct, 0)})
+                          </M.Text>
+                          {gpu.temperatureC != null && (
+                            <M.Text variant="mono" size="xs" tone="muted">
+                              {t('gpuTemp')}: {gpu.temperatureC}°C
+                            </M.Text>
+                          )}
+                          {gpu.powerWatts != null && (
+                            <M.Text variant="mono" size="xs" tone="muted">
+                              {t('gpuPower')}: {gpu.powerWatts.toFixed(1)}W
+                            </M.Text>
+                          )}
+                        </M.Stack>
+                      </M.Box>
+                    );
+                  })}
+
+                  {stats?.thermals && stats.thermals.length > 0 && (
+                    <M.Stack direction="col" gap={6}>
+                      <M.Text variant="caption" size="xs" tone="muted" weight="semibold">
+                        {t('metricThermals')}
+                      </M.Text>
+                      <M.Stack direction="row" gap={6} align="center" wrap>
+                        {stats.thermals.map((sensor) => (
+                          <M.Box key={sensor.id} surface="subtle" radius="sm" layout={{ px: 8, py: 4 }}>
+                            <M.Stack direction="row" gap={6} align="center">
+                              <M.Text variant="caption" size="xs" tone="muted">{sensor.label}</M.Text>
+                              <M.Text variant="mono" size="xs" weight="semibold">{sensor.temperatureC.toFixed(1)}°C</M.Text>
+                            </M.Stack>
+                          </M.Box>
+                        ))}
+                      </M.Stack>
+                    </M.Stack>
+                  )}
+                </M.Card>
+              )}
+          </M.Stack>
+        </M.Grid>
+      </M.Stack>
+    </M.ScrollArea>
   );
 }

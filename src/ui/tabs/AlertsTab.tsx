@@ -1,3 +1,4 @@
+import * as M from '@netcatty/plugin-sdk/semantic';
 import React, { useEffect, useState } from 'react';
 import { DEFAULT_ALERT_THRESHOLDS, isAlertMuted } from '../../domain/alerts';
 import { formatRelativeAge } from '../../domain/formatting';
@@ -70,343 +71,246 @@ export default function AlertsTab({
     }
   };
 
+  const thresholdPairs: Array<{ title: string; warnKey: keyof AlertThresholds; critKey: keyof AlertThresholds }> = [
+    { title: `${t('metricCpu')} (%)`, warnKey: 'cpuWarning', critKey: 'cpuCritical' },
+    { title: t('thresholdIowait'), warnKey: 'iowaitWarning', critKey: 'iowaitCritical' },
+    { title: `${t('metricMemory')} (%)`, warnKey: 'memoryWarning', critKey: 'memoryCritical' },
+    { title: `${t('metricSwap')} (%)`, warnKey: 'swapWarning', critKey: 'swapCritical' },
+    { title: `${t('metricDisk')} (%)`, warnKey: 'diskWarning', critKey: 'diskCritical' },
+    { title: t('thresholdInode'), warnKey: 'inodeWarning', critKey: 'inodeCritical' },
+    { title: `${t('metricLoad')} (× cores)`, warnKey: 'loadPerCoreWarning', critKey: 'loadPerCoreCritical' },
+    { title: t('thresholdNetDrops'), warnKey: 'netDropsWarning', critKey: 'netDropsCritical' },
+    { title: `${t('metricLatency')} (ms)`, warnKey: 'latencyWarningMs', critKey: 'latencyCriticalMs' },
+  ];
+
   return (
-    <div className="nm-content">
-      {/* Incident Timeline */}
-      <section className="nm-panel-card" style={{ marginBottom: 14 }}>
-        <div className="nm-panel-card-head">
-          <h3 className="nm-panel-card-title">
-            {t('incidentTimeline')} ({visibleAlerts.filter((a) => !a.resolvedAt).length})
-          </h3>
-          <div className="nm-toolbar-group">
-            <button type="button" className="nm-btn nm-btn-sm" onClick={() => onAckAll(hostFilterId)}>
-              {t('acknowledgeAll')}
-            </button>
-            <button type="button" className="nm-btn nm-btn-sm" onClick={() => onClearResolved(hostFilterId)}>
-              {t('clearResolved')}
-            </button>
-          </div>
-        </div>
+    <M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', px: 16, py: 14 }}>
+      <M.Stack direction="col" gap={12} layout={{ width: '100%' }}>
+        {/* Incident Timeline */}
+        <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+          <M.Stack direction="row" gap={8} align="center" justify="between">
+            <M.Text variant="h3" weight="semibold">
+              {t('incidentTimeline')} ({visibleAlerts.filter((a) => !a.resolvedAt).length})
+            </M.Text>
+            <M.Stack direction="row" gap={6} align="center" wrap>
+              <M.Button onClick={() => onAckAll(hostFilterId)} size="xs" variant="secondary">
+                {t('acknowledgeAll')}
+              </M.Button>
+              <M.Button onClick={() => onClearResolved(hostFilterId)} size="xs" variant="secondary">
+                {t('clearResolved')}
+              </M.Button>
+            </M.Stack>
+          </M.Stack>
 
-        {activeMutes.length > 0 && (
-          <div className="nm-badges-row" style={{ marginBottom: 4 }}>
-            <span className="nm-micro-label">{t('activeMutes')}:</span>
-            {activeMutes.map((m) => {
-              const minsLeft = Math.max(1, Math.ceil((m.expiresAt - now) / 60_000));
-              return (
-                <span key={m.id} className="nm-badge nm-mono">
-                  {m.label || `${m.hostId ?? 'All'} · ${m.metric ?? 'All'}`} ({minsLeft}m)
-                  {onRemoveMute && (
-                    <button
-                      type="button"
-                      className="nm-btn nm-btn-sm nm-btn-ghost"
-                      style={{ height: 18, padding: '0 4px' }}
-                      onClick={() => onRemoveMute(m.id)}
-                    >
-                      ×
-                    </button>
-                  )}
-                </span>
-              );
-            })}
-          </div>
-        )}
+          {activeMutes.length > 0 && (
+            <M.Stack direction="row" gap={6} align="center" wrap>
+              <M.Text variant="caption" size="xs" tone="muted">{t('activeMutes')}:</M.Text>
+              {activeMutes.map((m) => {
+                const minsLeft = Math.max(1, Math.ceil((m.expiresAt - now) / 60_000));
+                return (
+                  <M.Badge key={m.id} size="xs" tone="muted">
+                    <M.Text variant="caption" size="xs">
+                      {m.label || `${m.hostId ?? 'All'} · ${m.metric ?? 'All'}`} ({minsLeft}m)
+                    </M.Text>
+                    {onRemoveMute && (
+                      <M.Button onClick={() => onRemoveMute(m.id)} size="xs" variant="ghost">
+                        ×
+                      </M.Button>
+                    )}
+                  </M.Badge>
+                );
+              })}
+            </M.Stack>
+          )}
 
-        {visibleAlerts.length === 0 ? (
-          <p className="nm-panel-card-sub">{t('noAlerts')}</p>
-        ) : (
-          <div className="nm-disk-list">
-            {visibleAlerts.map((ev) => {
-              const muted = isAlertMuted(ev, mutes, now);
-              return (
-                <div
-                  key={ev.id}
-                  className={`nm-alert-row ${ev.severity === 'critical' ? 'nm-alert-crit' : 'nm-alert-warn'} ${ev.resolvedAt || muted ? 'nm-alert-resolved' : ''}`}
-                >
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <span
-                        className={`nm-badge ${
-                          ev.severity === 'critical'
-                            ? 'nm-badge-crit'
-                            : ev.severity === 'info'
-                              ? 'nm-badge-info'
-                              : 'nm-badge-warn'
-                        }`}
-                      >
-                        {ev.severity.toUpperCase()}
-                      </span>
-                      <strong>{ev.message}</strong>
-                      {ev.resolvedAt && <span className="nm-badge nm-badge-ok">RESOLVED</span>}
-                      {muted && !ev.resolvedAt && <span className="nm-badge">{t('mutedLabel')}</span>}
-                    </div>
-                    <div className="nm-panel-card-sub nm-mono">
-                      {formatRelativeAge(ev.at, now, locale)}
-                      {ev.threshold != null ? ` · threshold ${ev.threshold}` : ''}
-                    </div>
-                  </div>
-                  {!ev.resolvedAt && (
-                    <div className="nm-toolbar-group">
-                      {!ev.acknowledged && (
-                        <button type="button" className="nm-btn nm-btn-sm" onClick={() => onAckAlert(ev.id)}>
-                          {t('acknowledge')}
-                        </button>
-                      )}
-                      {onMuteAlert && !muted && (
-                        <>
-                          <button
-                            type="button"
-                            className="nm-btn nm-btn-sm nm-btn-ghost"
-                            onClick={() =>
-                              onMuteAlert({
-                                hostId: ev.hostId,
-                                metric: ev.metric,
-                                durationMinutes: 15,
-                                label: `${ev.hostLabel}:${ev.metric}`,
-                              })
-                            }
-                          >
-                            {t('mute15m')}
-                          </button>
-                          <button
-                            type="button"
-                            className="nm-btn nm-btn-sm nm-btn-ghost"
-                            onClick={() =>
-                              onMuteAlert({
-                                hostId: ev.hostId,
-                                metric: ev.metric,
-                                durationMinutes: 60,
-                                label: `${ev.hostLabel}:${ev.metric}`,
-                              })
-                            }
-                          >
-                            {t('mute1h')}
-                          </button>
-                          <button
-                            type="button"
-                            className="nm-btn nm-btn-sm nm-btn-ghost"
-                            onClick={() =>
-                              onMuteAlert({
-                                hostId: ev.hostId,
-                                metric: ev.metric,
-                                durationMinutes: 1440,
-                                label: `${ev.hostLabel}:${ev.metric}`,
-                              })
-                            }
-                          >
-                            {t('mute24h')}
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+          {visibleAlerts.length === 0 ? (
+            <M.Text variant="caption" tone="muted">{t('noAlerts')}</M.Text>
+          ) : (
+            <M.Stack direction="col" gap={6}>
+              {visibleAlerts.map((ev) => {
+                const muted = isAlertMuted(ev, mutes, now);
+                const rowSurface = ev.resolvedAt
+                  ? 'subtle'
+                  : ev.severity === 'critical'
+                    ? 'danger-soft'
+                    : 'warning-soft';
+                return (
+                  <M.Stack
+                    key={ev.id}
+                    direction="row"
+                    gap={10}
+                    align="center"
+                    justify="between"
+                    layout={{
+                      px: 12,
+                      py: 9,
+                      surface: rowSurface,
+                      border: 'all',
+                      radius: 'sm',
+                      opacity: ev.resolvedAt ? 0.65 : 1,
+                    }}
+                  >
+                    <M.Stack direction="col" gap={3} layout={{ flex: 1, minWidth: 0 }}>
+                      <M.Stack direction="row" gap={6} align="center" wrap>
+                        <M.Badge size="xs" tone={ev.severity === 'critical' ? 'danger' : 'warning'}>
+                          {ev.severity.toUpperCase()}
+                        </M.Badge>
+                        <M.Text variant="body" size="sm" weight="semibold">{ev.message}</M.Text>
+                        {ev.resolvedAt && <M.Badge size="xs" tone="success">RESOLVED</M.Badge>}
+                        {muted && !ev.resolvedAt && <M.Badge size="xs" tone="muted">{t('mutedLabel')}</M.Badge>}
+                      </M.Stack>
+                      <M.Text variant="mono" size="xs" tone="muted">
+                        {formatRelativeAge(ev.at, now, locale)}
+                        {ev.threshold != null ? ` · threshold ${ev.threshold}` : ''}
+                      </M.Text>
+                    </M.Stack>
+                    {!ev.resolvedAt && (
+                      <M.Stack direction="row" gap={4} align="center" wrap layout={{ flexShrink: 0 }}>
+                        {!ev.acknowledged && (
+                          <M.Button onClick={() => onAckAlert(ev.id)} size="xs" variant="secondary">
+                            {t('acknowledge')}
+                          </M.Button>
+                        )}
+                        {onMuteAlert && !muted && (
+                          <>
+                            <M.Button
+                              onClick={() =>
+                                onMuteAlert({
+                                  hostId: ev.hostId,
+                                  metric: ev.metric,
+                                  durationMinutes: 15,
+                                  label: `${ev.hostLabel}:${ev.metric}`,
+                                })
+                              }
+                              size="xs"
+                              variant="ghost"
+                            >
+                              {t('mute15m')}
+                            </M.Button>
+                            <M.Button
+                              onClick={() =>
+                                onMuteAlert({
+                                  hostId: ev.hostId,
+                                  metric: ev.metric,
+                                  durationMinutes: 60,
+                                  label: `${ev.hostLabel}:${ev.metric}`,
+                                })
+                              }
+                              size="xs"
+                              variant="ghost"
+                            >
+                              {t('mute1h')}
+                            </M.Button>
+                            <M.Button
+                              onClick={() =>
+                                onMuteAlert({
+                                  hostId: ev.hostId,
+                                  metric: ev.metric,
+                                  durationMinutes: 1440,
+                                  label: `${ev.hostLabel}:${ev.metric}`,
+                                })
+                              }
+                              size="xs"
+                              variant="ghost"
+                            >
+                              {t('mute24h')}
+                            </M.Button>
+                          </>
+                        )}
+                      </M.Stack>
+                    )}
+                  </M.Stack>
+                );
+              })}
+            </M.Stack>
+          )}
+        </M.Card>
 
-      {/* Threshold & Hysteresis Configuration */}
-      <section className="nm-panel-card">
-        <div className="nm-panel-card-head">
-          <div>
-            <h3 className="nm-panel-card-title">{t('alertRulesTitle')}</h3>
-            {panelName && onSavePanelOverrides && (
-              <label className="nm-checkbox-row" style={{ marginTop: 4 }}>
-                <input
-                  type="checkbox"
-                  checked={usePanelScope}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setUsePanelScope(checked);
-                    if (!checked) onSavePanelOverrides(null);
+        {/* Threshold & Hysteresis Configuration */}
+        <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+          <M.Stack direction="row" gap={8} align="center" wrap justify="between">
+            <M.Stack direction="col" gap={4}>
+              <M.Text variant="h3" weight="semibold">{t('alertRulesTitle')}</M.Text>
+              {panelName && onSavePanelOverrides && (
+                <M.Stack direction="row" gap={7} align="center">
+                  <M.Checkbox
+                    checked={usePanelScope}
+                    onChange={(checked) => {
+                      setUsePanelScope(checked);
+                      if (!checked) onSavePanelOverrides(null);
+                    }}
+                  />
+                  <M.Text variant="caption" tone="muted">
+                    {t('panelOverrideEnable')} ({panelName})
+                  </M.Text>
+                </M.Stack>
+              )}
+            </M.Stack>
+            <M.Stack direction="row" gap={6} align="center" wrap>
+              {usePanelScope && onSavePanelOverrides && (
+                <M.Button
+                  onClick={() => {
+                    setUsePanelScope(false);
+                    onSavePanelOverrides(null);
                   }}
-                />
-                <span>
-                  {t('panelOverrideEnable')} ({panelName})
-                </span>
-              </label>
-            )}
-          </div>
-          <div className="nm-toolbar-group">
-            {usePanelScope && onSavePanelOverrides && (
-              <button
-                type="button"
-                className="nm-btn nm-btn-sm"
+                  size="xs"
+                  variant="secondary"
+                >
+                  {t('panelOverrideReset')}
+                </M.Button>
+              )}
+              <M.Button
                 onClick={() => {
-                  setUsePanelScope(false);
-                  onSavePanelOverrides(null);
+                  setDraft({ ...DEFAULT_ALERT_THRESHOLDS });
+                  if (usePanelScope && onSavePanelOverrides) {
+                    onSavePanelOverrides({ ...DEFAULT_ALERT_THRESHOLDS });
+                  } else {
+                    onSaveThresholds({ ...DEFAULT_ALERT_THRESHOLDS });
+                  }
                 }}
+                size="xs"
+                variant="secondary"
               >
-                {t('panelOverrideReset')}
-              </button>
-            )}
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm"
-              onClick={() => {
-                setDraft({ ...DEFAULT_ALERT_THRESHOLDS });
-                if (usePanelScope && onSavePanelOverrides) {
-                  onSavePanelOverrides({ ...DEFAULT_ALERT_THRESHOLDS });
-                } else {
-                  onSaveThresholds({ ...DEFAULT_ALERT_THRESHOLDS });
-                }
-              }}
-            >
-              {t('resetDefaults')}
-            </button>
-            <button type="button" className="nm-btn nm-btn-sm nm-btn-primary" onClick={handleSave}>
-              {t('saveThresholds')}
-            </button>
-          </div>
-        </div>
+                {t('resetDefaults')}
+              </M.Button>
+              <M.Button onClick={handleSave} size="xs" variant="primary">
+                {t('saveThresholds')}
+              </M.Button>
+            </M.Stack>
+          </M.Stack>
 
-        <div className="nm-threshold-grid">
-          <div className="nm-threshold-item">
-            <strong>{t('metricCpu')} (%)</strong>
-            <div className="nm-threshold-inputs">
-              <label className="nm-field-label">
-                <span>{t('thresholdWarn')}</span>
-                <input type="number" className="nm-input" min={10} max={100} value={draft.cpuWarning} onChange={(e) => setNum('cpuWarning', e.target.value)} />
-              </label>
-              <label className="nm-field-label">
-                <span>{t('thresholdCrit')}</span>
-                <input type="number" className="nm-input" min={10} max={100} value={draft.cpuCritical} onChange={(e) => setNum('cpuCritical', e.target.value)} />
-              </label>
-            </div>
-          </div>
+          <M.Grid columns={3} gap={10} layout={{ width: '100%' }}>
+            {thresholdPairs.map(({ title, warnKey, critKey }) => (
+              <M.Box key={warnKey} surface="subtle" radius="sm" layout={{ p: 10, gap: 6 }}>
+                <M.Text variant="body" size="sm" weight="semibold">{title}</M.Text>
+                <M.Grid columns={2} gap={8} layout={{ width: '100%' }}>
+                  <M.Stack direction="col" gap={3}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('thresholdWarn')}</M.Text>
+                    <M.Input size="sm" onChange={(e) => setNum(warnKey, e)} value={String(draft[warnKey])} type="number" layout={{ width: '100%' }} />
+                  </M.Stack>
+                  <M.Stack direction="col" gap={3}>
+                    <M.Text variant="caption" size="xs" tone="muted">{t('thresholdCrit')}</M.Text>
+                    <M.Input size="sm" onChange={(e) => setNum(critKey, e)} value={String(draft[critKey])} type="number" layout={{ width: '100%' }} />
+                  </M.Stack>
+                </M.Grid>
+              </M.Box>
+            ))}
 
-          <div className="nm-threshold-item">
-            <strong>{t('thresholdIowait')}</strong>
-            <div className="nm-threshold-inputs">
-              <label className="nm-field-label">
-                <span>{t('thresholdWarn')}</span>
-                <input type="number" className="nm-input" min={5} max={100} value={draft.iowaitWarning} onChange={(e) => setNum('iowaitWarning', e.target.value)} />
-              </label>
-              <label className="nm-field-label">
-                <span>{t('thresholdCrit')}</span>
-                <input type="number" className="nm-input" min={10} max={100} value={draft.iowaitCritical} onChange={(e) => setNum('iowaitCritical', e.target.value)} />
-              </label>
-            </div>
-          </div>
+            <M.Box surface="subtle" radius="sm" layout={{ p: 10, gap: 6 }}>
+              <M.Text variant="body" size="sm" weight="semibold">{t('thresholdConsecutive')}</M.Text>
+              <M.Stack direction="col" gap={3}>
+                <M.Text variant="caption" size="xs" tone="muted">1–10</M.Text>
+                <M.Input size="sm" onChange={(e) => setNum('consecutivePolls', e)} value={String(draft.consecutivePolls)} type="number" layout={{ width: 96 }} />
+              </M.Stack>
+            </M.Box>
+          </M.Grid>
 
-          <div className="nm-threshold-item">
-            <strong>{t('metricMemory')} (%)</strong>
-            <div className="nm-threshold-inputs">
-              <label className="nm-field-label">
-                <span>{t('thresholdWarn')}</span>
-                <input type="number" className="nm-input" min={10} max={100} value={draft.memoryWarning} onChange={(e) => setNum('memoryWarning', e.target.value)} />
-              </label>
-              <label className="nm-field-label">
-                <span>{t('thresholdCrit')}</span>
-                <input type="number" className="nm-input" min={10} max={100} value={draft.memoryCritical} onChange={(e) => setNum('memoryCritical', e.target.value)} />
-              </label>
-            </div>
-          </div>
-
-          <div className="nm-threshold-item">
-            <strong>{t('metricSwap')} (%)</strong>
-            <div className="nm-threshold-inputs">
-              <label className="nm-field-label">
-                <span>{t('thresholdWarn')}</span>
-                <input type="number" className="nm-input" min={10} max={100} value={draft.swapWarning} onChange={(e) => setNum('swapWarning', e.target.value)} />
-              </label>
-              <label className="nm-field-label">
-                <span>{t('thresholdCrit')}</span>
-                <input type="number" className="nm-input" min={10} max={100} value={draft.swapCritical} onChange={(e) => setNum('swapCritical', e.target.value)} />
-              </label>
-            </div>
-          </div>
-
-          <div className="nm-threshold-item">
-            <strong>{t('metricDisk')} (%)</strong>
-            <div className="nm-threshold-inputs">
-              <label className="nm-field-label">
-                <span>{t('thresholdWarn')}</span>
-                <input type="number" className="nm-input" min={10} max={100} value={draft.diskWarning} onChange={(e) => setNum('diskWarning', e.target.value)} />
-              </label>
-              <label className="nm-field-label">
-                <span>{t('thresholdCrit')}</span>
-                <input type="number" className="nm-input" min={10} max={100} value={draft.diskCritical} onChange={(e) => setNum('diskCritical', e.target.value)} />
-              </label>
-            </div>
-          </div>
-
-          <div className="nm-threshold-item">
-            <strong>{t('thresholdInode')}</strong>
-            <div className="nm-threshold-inputs">
-              <label className="nm-field-label">
-                <span>{t('thresholdWarn')}</span>
-                <input type="number" className="nm-input" min={10} max={100} value={draft.inodeWarning} onChange={(e) => setNum('inodeWarning', e.target.value)} />
-              </label>
-              <label className="nm-field-label">
-                <span>{t('thresholdCrit')}</span>
-                <input type="number" className="nm-input" min={10} max={100} value={draft.inodeCritical} onChange={(e) => setNum('inodeCritical', e.target.value)} />
-              </label>
-            </div>
-          </div>
-
-          <div className="nm-threshold-item">
-            <strong>{t('metricLoad')} (× cores)</strong>
-            <div className="nm-threshold-inputs">
-              <label className="nm-field-label">
-                <span>{t('thresholdWarn')}</span>
-                <input type="number" step="0.1" className="nm-input" min={0.2} max={20} value={draft.loadPerCoreWarning} onChange={(e) => setNum('loadPerCoreWarning', e.target.value)} />
-              </label>
-              <label className="nm-field-label">
-                <span>{t('thresholdCrit')}</span>
-                <input type="number" step="0.1" className="nm-input" min={0.5} max={40} value={draft.loadPerCoreCritical} onChange={(e) => setNum('loadPerCoreCritical', e.target.value)} />
-              </label>
-            </div>
-          </div>
-
-          <div className="nm-threshold-item">
-            <strong>{t('thresholdNetDrops')}</strong>
-            <div className="nm-threshold-inputs">
-              <label className="nm-field-label">
-                <span>{t('thresholdWarn')}</span>
-                <input type="number" className="nm-input" min={1} max={100000} value={draft.netDropsWarning} onChange={(e) => setNum('netDropsWarning', e.target.value)} />
-              </label>
-              <label className="nm-field-label">
-                <span>{t('thresholdCrit')}</span>
-                <input type="number" className="nm-input" min={5} max={1000000} value={draft.netDropsCritical} onChange={(e) => setNum('netDropsCritical', e.target.value)} />
-              </label>
-            </div>
-          </div>
-
-          <div className="nm-threshold-item">
-            <strong>{t('metricLatency')} (ms)</strong>
-            <div className="nm-threshold-inputs">
-              <label className="nm-field-label">
-                <span>{t('thresholdWarn')}</span>
-                <input type="number" className="nm-input" min={20} max={5000} value={draft.latencyWarningMs} onChange={(e) => setNum('latencyWarningMs', e.target.value)} />
-              </label>
-              <label className="nm-field-label">
-                <span>{t('thresholdCrit')}</span>
-                <input type="number" className="nm-input" min={50} max={10000} value={draft.latencyCriticalMs} onChange={(e) => setNum('latencyCriticalMs', e.target.value)} />
-              </label>
-            </div>
-          </div>
-
-          <div className="nm-threshold-item">
-            <strong>{t('thresholdConsecutive')}</strong>
-            <label className="nm-field-label">
-              <span>1–10</span>
-              <input type="number" className="nm-input" min={1} max={10} value={draft.consecutivePolls} onChange={(e) => setNum('consecutivePolls', e.target.value)} />
-            </label>
-          </div>
-        </div>
-
-        <label className="nm-checkbox-row" style={{ marginTop: 6 }}>
-          <input
-            type="checkbox"
-            checked={draft.alertOnOffline}
-            onChange={(e) => setDraft((prev) => ({ ...prev, alertOnOffline: e.target.checked }))}
-          />
-          <span>{t('thresholdOffline')}</span>
-        </label>
-      </section>
-    </div>
+          <M.Stack direction="row" gap={7} align="center" layout={{ pt: 2 }}>
+            <M.Checkbox checked={draft.alertOnOffline} onChange={(e) => setDraft((prev) => ({ ...prev, alertOnOffline: e }))} />
+            <M.Text variant="body" size="sm">{t('thresholdOffline')}</M.Text>
+          </M.Stack>
+        </M.Card>
+      </M.Stack>
+    </M.ScrollArea>
   );
 }

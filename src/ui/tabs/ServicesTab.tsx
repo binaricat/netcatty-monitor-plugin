@@ -1,10 +1,6 @@
+import * as M from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  PluginCodeEditor,
-  PluginDataGrid,
-  type PluginDataGridColumn,
-  type PluginDataGridSort,
-} from '@netcatty/plugin-sdk/host-react';
+import { type PluginDataGridColumn, type PluginDataGridSort } from '@netcatty/plugin-sdk/semantic';
 import type { SafeContainerAction, SafeServiceAction } from '../../domain/collectors';
 import type { I18nKey } from '../../domain/i18n';
 import type {
@@ -283,133 +279,90 @@ export default function ServicesTab({ host, osFamily, engine, bridge, t }: Servi
   const isSystemdService = !selectedService?.manager || selectedService.manager === 'systemd';
 
   return (
-    <div className="nm-content-flush">
-      <div className="nm-toolbar" style={{ padding: '0 0 8px', borderBottom: 'none' }}>
-        <div className="nm-toolbar-group">
-          <div className="nm-segmented">
-            <button
-              type="button"
-              className={`nm-seg-btn ${subMode === 'services' ? 'nm-seg-btn-active' : ''}`}
-              onClick={() => setSubMode('services')}
-            >
-              {t('servicesTitle')} ({services.length})
-            </button>
-            <button
-              type="button"
-              className={`nm-seg-btn ${subMode === 'containers' ? 'nm-seg-btn-active' : ''}`}
-              onClick={() => setSubMode('containers')}
-            >
-              {t('containersTitle')} ({containers.length})
-            </button>
-          </div>
-          <input
-            type="search"
-            className="nm-input nm-search"
-            placeholder={t('searchServices')}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
+    <M.Stack direction="col" gap={10} layout={{ flex: 1, minHeight: 0, width: '100%', px: 16, py: 12 }}>
+      <M.Stack direction="row" gap={8} align="center" wrap justify="between" layout={{ flexShrink: 0 }}>
+        <M.Stack direction="row" gap={6} align="center" wrap>
+          <M.Tabs
+            variant="pill"
+            value={subMode}
+            onChange={(v) => setSubMode(v as 'services' | 'containers')}
+            items={[
+              { id: 'services', label: t('servicesTitle'), badge: services.length },
+              { id: 'containers', label: t('containersTitle'), badge: containers.length },
+            ]}
           />
-          <select
-            className="nm-select"
+          <M.Input size="sm" onChange={(e) => setQuery(e)} placeholder={t('searchServices')} value={String(query)} type="search" layout={{ width: 200 }} />
+          <M.Select
+            size="sm"
             value={stateFilter}
-            onChange={(e) => setStateFilter(e.target.value as 'all' | 'active' | 'failed')}
-          >
-            <option value="all">{t('allStates')}</option>
-            <option value="active">{t('activeOnly')}</option>
-            <option value="failed">{t('failedOnly')}</option>
-          </select>
-        </div>
-        <div className="nm-toolbar-group">
-          <button
-            type="button"
-            className="nm-btn"
-            onClick={() => void fetchLogsForTarget({ kind: 'system', source: defaultSystemLogSource }, logLines, 'warn')}
-          >
+            onChange={(e) => setStateFilter(e as 'all' | 'active' | 'failed')}
+            options={[
+              { value: 'all', label: t('allStates') },
+              { value: 'active', label: t('activeOnly') },
+              { value: 'failed', label: t('failedOnly') },
+            ]}
+          />
+        </M.Stack>
+        <M.Stack direction="row" gap={6} align="center" wrap>
+          <M.Button onClick={() => void fetchLogsForTarget({ kind: 'system', source: defaultSystemLogSource }, logLines, 'warn')} size="xs" variant="secondary">
             {t('systemLogsTitle')}
-          </button>
-          <button type="button" className="nm-btn" onClick={() => void load()} disabled={loading}>
+          </M.Button>
+          <M.Button onClick={() => void load()} disabled={loading} size="xs" variant="secondary">
             {t('refreshNow')}
-          </button>
-        </div>
-      </div>
+          </M.Button>
+        </M.Stack>
+      </M.Stack>
 
       {error && (
-        <div className="nm-inline-banner" style={{ borderColor: 'var(--plugin-crit)' }}>
-          <span>{error}</span>
-        </div>
+        <M.Box surface="warning-soft" radius="sm" layout={{ px: 10, py: 7, flexShrink: 0 }}>
+          <M.Text variant="caption" tone="warning">{error}</M.Text>
+        </M.Box>
       )}
       {notice && (
-        <div className="nm-inline-banner" style={{ borderColor: 'var(--plugin-ok)' }}>
-          <span className="nm-mono">{notice}</span>
-        </div>
+        <M.Box surface="success-soft" radius="sm" layout={{ px: 10, py: 7, flexShrink: 0 }}>
+          <M.Text variant="mono" size="xs" tone="success">{notice}</M.Text>
+        </M.Box>
       )}
 
       {selectedService && (
-        <div className="nm-action-bar">
-          <span className="nm-mono">
-            <strong>{selectedService.unit}</strong> · {selectedService.activeState}/{selectedService.subState}
+        <M.Stack direction="row" gap={8} align="center" wrap justify="between" layout={{ px: 10, py: 7, surface: 'subtle', border: 'all', radius: 'sm', flexShrink: 0 }}>
+          <M.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
+            <M.Text variant="mono" size="xs" weight="semibold">{selectedService.unit}</M.Text> · {selectedService.activeState}/{selectedService.subState}
             {selectedService.manager ? ` (${selectedService.manager})` : ''}
-          </span>
-          <div className="nm-toolbar-group">
+          </M.Text>
+          <M.Stack direction="row" gap={6} align="center" wrap layout={{ flexShrink: 0 }}>
             {isSystemdService && (
               <>
-                <button
-                  type="button"
-                  className="nm-btn nm-btn-sm"
-                  disabled={opBusy}
-                  onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'start' })}
-                >
+                <M.Button onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'start' })} disabled={opBusy} size="xs" variant="secondary">
                   {t('actionStart')}
-                </button>
-                <button
-                  type="button"
-                  className="nm-btn nm-btn-sm"
-                  disabled={opBusy}
-                  onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'restart' })}
-                >
+                </M.Button>
+                <M.Button onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'restart' })} disabled={opBusy} size="xs" variant="secondary">
                   {t('actionRestart')}
-                </button>
-                <button
-                  type="button"
-                  className="nm-btn nm-btn-sm"
-                  disabled={opBusy}
-                  onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'reload' })}
-                >
+                </M.Button>
+                <M.Button onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'reload' })} disabled={opBusy} size="xs" variant="secondary">
                   {t('actionReload')}
-                </button>
-                <button
-                  type="button"
-                  className="nm-btn nm-btn-sm nm-btn-danger"
-                  disabled={opBusy}
-                  onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'stop' })}
-                >
+                </M.Button>
+                <M.Button onClick={() => void requestOp({ kind: 'service', unit: selectedService.unit, action: 'stop' })} disabled={opBusy} size="xs" variant="destructive">
                   {t('actionStop')}
-                </button>
-                <button
-                  type="button"
-                  className="nm-btn nm-btn-sm nm-btn-primary"
-                  onClick={() => void fetchLogsForTarget({ kind: 'service', unit: selectedService.unit }, logLines, 'all')}
-                >
+                </M.Button>
+                <M.Button onClick={() => void fetchLogsForTarget({ kind: 'service', unit: selectedService.unit }, logLines, 'all')} size="xs" variant="primary">
                   {t('viewLogs')} (journalctl)
-                </button>
+                </M.Button>
               </>
             )}
-          </div>
-        </div>
+          </M.Stack>
+        </M.Stack>
       )}
 
       {selectedContainer && (
-        <div className="nm-action-bar">
-          <span className="nm-mono">
-            <strong>{selectedContainer.name}</strong> ({selectedContainer.id}) · {selectedContainer.state}
+        <M.Stack direction="row" gap={8} align="center" wrap justify="between" layout={{ px: 10, py: 7, surface: 'subtle', border: 'all', radius: 'sm', flexShrink: 0 }}>
+          <M.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
+            <M.Text variant="mono" size="xs" weight="semibold">{selectedContainer.name}</M.Text> ({selectedContainer.id}) · {selectedContainer.state}
             {selectedContainer.cpuPercent ? ` · CPU ${selectedContainer.cpuPercent}` : ''}
             {selectedContainer.memUsage ? ` · MEM ${selectedContainer.memUsage}` : ''}
-          </span>
-          <div className="nm-toolbar-group">
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm"
-              disabled={opBusy}
+          </M.Text>
+          <M.Stack direction="row" gap={6} align="center" wrap layout={{ flexShrink: 0 }}>
+            <M.Button
               onClick={() =>
                 void requestOp({
                   kind: 'container',
@@ -419,13 +372,13 @@ export default function ServicesTab({ host, osFamily, engine, bridge, t }: Servi
                   action: 'start',
                 })
               }
+              disabled={opBusy}
+              size="xs"
+              variant="secondary"
             >
               {t('actionStart')}
-            </button>
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm"
-              disabled={opBusy}
+            </M.Button>
+            <M.Button
               onClick={() =>
                 void requestOp({
                   kind: 'container',
@@ -435,13 +388,13 @@ export default function ServicesTab({ host, osFamily, engine, bridge, t }: Servi
                   action: 'restart',
                 })
               }
+              disabled={opBusy}
+              size="xs"
+              variant="secondary"
             >
               {t('actionRestart')}
-            </button>
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm nm-btn-danger"
-              disabled={opBusy}
+            </M.Button>
+            <M.Button
               onClick={() =>
                 void requestOp({
                   kind: 'container',
@@ -451,12 +404,13 @@ export default function ServicesTab({ host, osFamily, engine, bridge, t }: Servi
                   action: 'stop',
                 })
               }
+              disabled={opBusy}
+              size="xs"
+              variant="destructive"
             >
               {t('actionStop')}
-            </button>
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm nm-btn-primary"
+            </M.Button>
+            <M.Button
               onClick={() =>
                 void fetchLogsForTarget(
                   {
@@ -469,207 +423,168 @@ export default function ServicesTab({ host, osFamily, engine, bridge, t }: Servi
                   logPriority,
                 )
               }
+              size="xs"
+              variant="primary"
             >
               {t('viewLogs')} ({selectedContainer.runtime} logs)
-            </button>
-          </div>
-        </div>
+            </M.Button>
+          </M.Stack>
+        </M.Stack>
       )}
 
-      <div className="nm-grid-wrap">
-        {subMode === 'services' ? (
-          <PluginDataGrid
-            columns={serviceColumns}
-            rows={filteredServices.map((s) => ({
-              unit: s.unit,
-              manager: s.manager ?? 'systemd',
-              active: s.activeState,
-              sub: s.subState,
-              load: s.loadState,
-              description: s.description,
-            }))}
-            rowKeyField="unit"
-            selectedRowIndices={selectedServiceIndices}
-            sort={serviceSort}
-            onSortChange={setServiceSort}
-            loading={loading && services.length === 0}
-            onCellSelect={({ rowIndex }) => {
-              const svc = filteredServices[rowIndex];
-              setSelectedUnit(svc ? svc.unit : null);
-            }}
-            onCellDoubleClick={({ rowIndex }) => {
-              const svc = filteredServices[rowIndex];
-              if (svc && (!svc.manager || svc.manager === 'systemd')) {
-                void fetchLogsForTarget({ kind: 'service', unit: svc.unit }, logLines, 'all');
-              }
-            }}
-            emptyMessage={error ? error : t('noServices')}
-          />
-        ) : (
-          <PluginDataGrid
-            columns={containerColumns}
-            rows={filteredContainers.map((c) => ({
-              runtime: c.runtime,
-              name: c.name,
-              state: c.state,
-              cpu: c.cpuPercent || '--',
-              mem: c.memUsage ? `${c.memUsage}${c.memPercent ? ` (${c.memPercent})` : ''}` : '--',
-              netIo: c.netIo || '--',
-              blockIo: c.blockIo || '--',
-              status: c.status,
-              image: c.image,
-              ports: c.ports || '--',
-            }))}
-            selectedRowIndices={selectedContainerIndices}
-            sort={containerSort}
-            onSortChange={setContainerSort}
-            loading={loading && containers.length === 0}
-            onCellSelect={({ rowIndex }) => {
-              const ctr = filteredContainers[rowIndex];
-              setSelectedContainerKey(ctr ? `${ctr.runtime}:${ctr.id}` : null);
-            }}
-            onCellDoubleClick={({ rowIndex }) => {
-              const ctr = filteredContainers[rowIndex];
-              if (ctr) {
-                void fetchLogsForTarget(
-                  { kind: 'container', runtime: ctr.runtime, id: ctr.id, name: ctr.name },
-                  logLines,
-                  logPriority,
-                );
-              }
-            }}
-            emptyMessage={error ? error : t('noContainers')}
-          />
-        )}
-      </div>
+      {subMode === 'services' ? (
+        <M.DataGrid
+          columns={serviceColumns}
+          rows={filteredServices.map((s) => ({
+            unit: s.unit,
+            manager: s.manager ?? 'systemd',
+            active: s.activeState,
+            sub: s.subState,
+            load: s.loadState,
+            description: s.description,
+          }))}
+          rowKeyField="unit"
+          selectedRowIndices={selectedServiceIndices}
+          sort={serviceSort}
+          onSortChange={setServiceSort}
+          loading={loading && services.length === 0}
+          onCellSelect={({ rowIndex }) => {
+            const svc = filteredServices[rowIndex];
+            setSelectedUnit(svc ? svc.unit : null);
+          }}
+          onCellDoubleClick={({ rowIndex }) => {
+            const svc = filteredServices[rowIndex];
+            if (svc && (!svc.manager || svc.manager === 'systemd')) {
+              void fetchLogsForTarget({ kind: 'service', unit: svc.unit }, logLines, 'all');
+            }
+          }}
+          emptyMessage={error ? error : t('noServices')}
+          layout={{ width: '100%', minHeight: 220, flex: 1 }}
+        />
+      ) : (
+        <M.DataGrid
+          columns={containerColumns}
+          rows={filteredContainers.map((c) => ({
+            runtime: c.runtime,
+            name: c.name,
+            state: c.state,
+            cpu: c.cpuPercent || '--',
+            mem: c.memUsage ? `${c.memUsage}${c.memPercent ? ` (${c.memPercent})` : ''}` : '--',
+            netIo: c.netIo || '--',
+            blockIo: c.blockIo || '--',
+            status: c.status,
+            image: c.image,
+            ports: c.ports || '--',
+          }))}
+          selectedRowIndices={selectedContainerIndices}
+          sort={containerSort}
+          onSortChange={setContainerSort}
+          loading={loading && containers.length === 0}
+          onCellSelect={({ rowIndex }) => {
+            const ctr = filteredContainers[rowIndex];
+            setSelectedContainerKey(ctr ? `${ctr.runtime}:${ctr.id}` : null);
+          }}
+          onCellDoubleClick={({ rowIndex }) => {
+            const ctr = filteredContainers[rowIndex];
+            if (ctr) {
+              void fetchLogsForTarget(
+                { kind: 'container', runtime: ctr.runtime, id: ctr.id, name: ctr.name },
+                logLines,
+                logPriority,
+              );
+            }
+          }}
+          emptyMessage={error ? error : t('noContainers')}
+          layout={{ width: '100%', minHeight: 220, flex: 1 }}
+        />
+      )}
 
       {logTarget && logTitle && (
-        <div className="nm-log-panel nm-log-panel-editor">
-          <div className="nm-log-head">
-            <div className="nm-toolbar-group">
-              <span className="nm-mono">{logTitle}</span>
+        <M.Card padding={10} layout={{ gap: 8, radius: 'md', flexShrink: 0 }}>
+          <M.Stack direction="row" gap={8} align="center" wrap justify="between">
+            <M.Stack direction="row" gap={6} align="center" wrap>
+              <M.Text variant="mono" size="sm" weight="semibold">{logTitle}</M.Text>
               {logTarget.kind === 'system' && (
-                <div className="nm-segmented">
-                  {(['journald', 'dmesg', 'syslog', 'macos'] as const).map((src) => (
-                    <button
-                      key={src}
-                      type="button"
-                      className={`nm-seg-btn ${logTarget.source === src ? 'nm-seg-btn-active' : ''}`}
-                      onClick={() => void fetchLogsForTarget({ kind: 'system', source: src }, logLines, logPriority)}
-                    >
-                      {t(
-                        src === 'journald'
-                          ? 'logSourceJournald'
-                          : src === 'dmesg'
-                            ? 'logSourceDmesg'
-                            : src === 'syslog'
-                              ? 'logSourceSyslog'
-                              : 'logSourceMacos',
-                      )}
-                    </button>
-                  ))}
-                </div>
+                <M.Tabs
+                  variant="pill"
+                  value={logTarget.source}
+                  onChange={(src) => void fetchLogsForTarget({ kind: 'system', source: src as SystemLogSource }, logLines, logPriority)}
+                  items={[
+                    { id: 'journald', label: t('logSourceJournald') },
+                    { id: 'dmesg', label: t('logSourceDmesg') },
+                    { id: 'syslog', label: t('logSourceSyslog') },
+                    { id: 'macos', label: t('logSourceMacos') },
+                  ]}
+                />
               )}
               {(logTarget.kind === 'service' || (logTarget.kind === 'system' && (logTarget.source === 'journald' || logTarget.source === 'macos'))) && (
-                <select
-                  className="nm-select"
+                <M.Select
+                  size="xs"
                   value={logPriority}
                   onChange={(e) => {
-                    const nextPrio = e.target.value as LogPriorityFilter;
+                    const nextPrio = e as LogPriorityFilter;
                     setLogPriority(nextPrio);
                     void fetchLogsForTarget(logTarget, logLines, nextPrio);
                   }}
-                >
-                  <option value="all">{t('logPriorityAll')}</option>
-                  <option value="warn">{t('logPriorityWarn')}</option>
-                  <option value="err">{t('logPriorityErr')}</option>
-                </select>
+                  options={[
+                    { value: 'all', label: t('logPriorityAll') },
+                    { value: 'warn', label: t('logPriorityWarn') },
+                    { value: 'err', label: t('logPriorityErr') },
+                  ]}
+                />
               )}
-              <select
-                className="nm-select"
+              <M.Select
+                size="xs"
                 value={String(logLines)}
                 onChange={(e) => {
-                  const nextLines = Number(e.target.value) as 50 | 120 | 500;
+                  const nextLines = Number(e) as 50 | 120 | 500;
                   setLogLines(nextLines);
                   void fetchLogsForTarget(logTarget, nextLines, logPriority);
                 }}
-              >
-                <option value="50">50 lines</option>
-                <option value="120">120 lines</option>
-                <option value="500">500 lines</option>
-              </select>
-              <input
-                type="search"
-                className="nm-input"
-                style={{ width: 170 }}
-                placeholder={t('logFilterPlaceholder')}
-                value={logKeyword}
-                onChange={(e) => setLogKeyword(e.target.value)}
+                options={[
+                  { value: '50', label: '50 lines' },
+                  { value: '120', label: '120 lines' },
+                  { value: '500', label: '500 lines' },
+                ]}
               />
-            </div>
-            <div className="nm-toolbar-group">
-              <button
-                type="button"
-                className="nm-btn nm-btn-sm"
-                disabled={logLoading}
-                onClick={() => void fetchLogsForTarget(logTarget, logLines, logPriority)}
-              >
+              <M.Input size="xs" onChange={(e) => setLogKeyword(e)} placeholder={t('logFilterPlaceholder')} value={String(logKeyword)} type="search" layout={{ width: 170 }} />
+            </M.Stack>
+            <M.Stack direction="row" gap={6} align="center" wrap>
+              <M.Button onClick={() => void fetchLogsForTarget(logTarget, logLines, logPriority)} disabled={logLoading} size="xs" variant="secondary">
                 {t('refreshNow')}
-              </button>
-              <button
-                type="button"
-                className="nm-btn nm-btn-sm"
-                disabled={logLoading}
-                onClick={() => void handleCopyLogs()}
-              >
+              </M.Button>
+              <M.Button onClick={() => void handleCopyLogs()} disabled={logLoading} size="xs" variant="secondary">
                 {t('copyLogs')}
-              </button>
-              <button type="button" className="nm-btn nm-btn-sm" onClick={() => setLogTarget(null)}>
+              </M.Button>
+              <M.Button onClick={() => setLogTarget(null)} size="xs" variant="ghost">
                 {t('closeLogs')}
-              </button>
-            </div>
-          </div>
-          <div className="nm-log-editor-wrap">
-            <PluginCodeEditor
-              value={displayedLogText}
-              language="plaintext"
-              readOnly
-              lineNumbers="on"
-              wordWrap="on"
-              minimap={false}
-              height={220}
-            />
-          </div>
-        </div>
+              </M.Button>
+            </M.Stack>
+          </M.Stack>
+          <M.CodeEditor value={displayedLogText} language="plaintext" readOnly lineNumbers="on" wordWrap="on" minimap={false} height={220} layout={{ width: '100%', height: 220 }} />
+        </M.Card>
       )}
 
       {pendingOp && (
-        <div className="nm-modal-backdrop">
-          <div className="nm-modal-card">
-            <h3 className="nm-panel-card-title">{t('confirmOpTitle')}</h3>
-            <p className="nm-panel-card-sub">
-              <strong className="nm-mono">{pendingOp.action.toUpperCase()}</strong>{' '}
-              <span className="nm-mono">
-                {pendingOp.kind === 'service' ? pendingOp.unit : `${pendingOp.runtime}:${pendingOp.name}`}
-              </span>{' '}
-              ({host.label})?
-            </p>
-            <div className="nm-modal-actions">
-              <button type="button" className="nm-btn" onClick={() => setPendingOp(null)} disabled={opBusy}>
-                {t('cancel')}
-              </button>
-              <button
-                type="button"
-                className={`nm-btn ${pendingOp.action === 'stop' ? 'nm-btn-danger' : 'nm-btn-primary'}`}
-                onClick={() => void executeOp(pendingOp)}
-                disabled={opBusy}
-              >
-                {pendingOp.action.toUpperCase()}
-              </button>
-            </div>
-          </div>
-        </div>
+        <M.Card padding={12} tone={pendingOp.action === 'stop' ? 'danger' : 'warning'} layout={{ gap: 8, radius: 'md', flexShrink: 0 }}>
+          <M.Text variant="h3" weight="semibold">{t('confirmOpTitle')}</M.Text>
+          <M.Text variant="caption" tone="muted">
+            <M.Text variant="mono" weight="semibold">{pendingOp.action.toUpperCase()}</M.Text>{' '}
+            <M.Text variant="mono">
+              {pendingOp.kind === 'service' ? pendingOp.unit : `${pendingOp.runtime}:${pendingOp.name}`}
+            </M.Text>{' '}
+            ({host.label})?
+          </M.Text>
+          <M.Stack direction="row" gap={8} align="center" justify="end">
+            <M.Button onClick={() => setPendingOp(null)} disabled={opBusy} size="xs" variant="secondary">
+              {t('cancel')}
+            </M.Button>
+            <M.Button onClick={() => void executeOp(pendingOp)} disabled={opBusy} size="xs" variant={pendingOp.action === 'stop' ? 'destructive' : 'primary'}>
+              {pendingOp.action.toUpperCase()}
+            </M.Button>
+          </M.Stack>
+        </M.Card>
       )}
-    </div>
+    </M.Stack>
   );
 }

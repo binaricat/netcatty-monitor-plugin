@@ -1,6 +1,7 @@
+import * as M from '@netcatty/plugin-sdk/semantic';
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JsonValue, PluginContext } from '@netcatty/plugin-sdk';
-import { PluginSplitPane, usePluginShortcuts } from '@netcatty/plugin-sdk/host-react';
+
 import {
   computeAlertBadge,
   createMuteRule,
@@ -665,7 +666,7 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
     [activePanel, activePanelHosts, bridge, engineSnap, flashToast, hostCatalog, t],
   );
 
-  usePluginShortcuts((shortcut) => {
+  M.usePluginShortcuts((shortcut) => {
     if (shortcut === 'escape') {
       if (panelModal) setPanelModal(null);
       else if (pendingDeletePanelId) setPendingDeletePanelId(null);
@@ -687,72 +688,68 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
     theme.toLowerCase().includes('light') ? 'asset:assets/plugin-icon-light.png' : 'asset:assets/plugin-icon-dark.png';
 
   return (
-    <div className="nm-root" data-monitor-workbench="true">
-      <PluginSplitPane className="nm-split" direction="horizontal" initialSize={224} minSize={180} maxSize={340} collapsible>
+    <M.Stack direction="col" layout={{ width: '100%', height: '100%', minHeight: 0, flex: 1 }}>
+      <M.SplitPane direction="horizontal" initialSize={224} minSize={180} maxSize={340} collapsible layout={{ width: '100%', height: '100%', flex: 1 }}>
         {/* Left Navigation & Panels Rail */}
-        <aside className="nm-sidebar">
-          <div className="nm-sidebar-header">
-            <div className="nm-brand">
-              <img className="nm-brand-icon" src={brandIconSrc} alt="Monitor" />
-              <span className="nm-brand-title">{t('appTitle')}</span>
-            </div>
-            <button
-              type="button"
-              className="nm-btn nm-btn-sm nm-btn-ghost"
-              title={t('newPanel')}
-              onClick={() => setPanelModal({ mode: 'create', name: '', description: '' })}
-            >
+        <M.Stack direction="col" layout={{ width: '100%', height: '100%', minHeight: 0, flex: 1, surface: 'subtle' }}>
+          <M.Stack direction="row" gap={8} align="center" justify="between" layout={{ height: 48, px: 12, border: 'bottom', flexShrink: 0 }}>
+            <M.Stack direction="row" gap={8} align="center" layout={{ flex: 1, minWidth: 0 }}>
+              <M.Image src={brandIconSrc} alt="Monitor" width={22} height={22} layout={{ radius: 'sm', flexShrink: 0 }} />
+              <M.Text variant="body" size="md" weight="semibold" truncate>{t('appTitle')}</M.Text>
+            </M.Stack>
+            <M.Button anchorId="nm-panel-trigger" onClick={() => setPanelModal({ mode: 'create', name: '', description: '' })} title={t('newPanel')} size="xs" variant="ghost">
               +
-            </button>
-          </div>
+            </M.Button>
+          </M.Stack>
 
-          <div className="nm-sidebar-section">
-            <div className="nm-section-label">
-              <span>{t('panels')}</span>
-              <span>{panels.length}</span>
-            </div>
-            {panels.map((p) => {
-              const isSelected = !showGlobalAlerts && p.id === activePanel?.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`nm-panel-item ${isSelected ? 'nm-panel-item-active' : ''}`}
-                  onClick={() => selectPanel(p.id)}
-                >
-                  <span className="nm-panel-name">{p.name}</span>
-                  <span className="nm-count-pill nm-mono">{p.hostIds.length}</span>
-                </button>
-              );
-            })}
+          <M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', px: 8, py: 8 }}>
+            <M.Stack direction="col" gap={2} layout={{ width: '100%' }}>
+              <M.Stack direction="row" gap={6} align="center" justify="between" layout={{ px: 8, py: 4 }}>
+                <M.Text variant="caption" size="xs" tone="muted" weight="semibold">{t('panels')}</M.Text>
+                <M.Text variant="mono" size="xs" tone="muted">{panels.length}</M.Text>
+              </M.Stack>
+              {panels.map((p) => {
+                const isSelected = !showGlobalAlerts && p.id === activePanel?.id;
+                return (
+                  <M.Button key={p.id} onClick={() => selectPanel(p.id)} size="sm" variant="ghost" active={isSelected} layout={{ width: '100%' }}>
+                    <M.Stack direction="row" gap={8} align="center" justify="between" layout={{ width: '100%', flex: 1, minWidth: 0 }}>
+                      <M.Text variant="body" size="sm" weight={isSelected ? 'semibold' : 'normal'} truncate>{p.name}</M.Text>
+                      <M.Badge size="xs" tone={isSelected ? 'primary' : 'muted'}>{p.hostIds.length}</M.Badge>
+                    </M.Stack>
+                  </M.Button>
+                );
+              })}
 
-            <div className="nm-section-label" style={{ marginTop: 10 }}>
-              <span>{t('tabAlerts')}</span>
-            </div>
-            <button
-              type="button"
-              className={`nm-panel-item ${showGlobalAlerts ? 'nm-panel-item-active' : ''}`}
-              onClick={() => {
-                setShowGlobalAlerts(true);
-                setFocusedHostId(null);
-              }}
-            >
-              <span className="nm-panel-name">{t('alertsTitle')}</span>
-              {activeAlertsCount > 0 ? (
-                <span className={`nm-badge ${activeHasCritical ? 'nm-badge-crit' : 'nm-badge-warn'}`}>
-                  {activeAlertsCount}
-                </span>
-              ) : (
-                <span className="nm-count-pill nm-mono">0</span>
-              )}
-            </button>
-          </div>
+              <M.Stack direction="row" gap={6} align="center" justify="between" layout={{ px: 8, pt: 12, pb: 4 }}>
+                <M.Text variant="caption" size="xs" tone="muted" weight="semibold">{t('tabAlerts')}</M.Text>
+              </M.Stack>
+              <M.Button
+                onClick={() => {
+                  setShowGlobalAlerts(true);
+                  setFocusedHostId(null);
+                }}
+                size="sm"
+                variant="ghost"
+                active={showGlobalAlerts}
+                layout={{ width: '100%' }}
+              >
+                <M.Stack direction="row" gap={8} align="center" justify="between" layout={{ width: '100%', flex: 1, minWidth: 0 }}>
+                  <M.Text variant="body" size="sm" weight={showGlobalAlerts ? 'semibold' : 'normal'} truncate>{t('alertsTitle')}</M.Text>
+                  {activeAlertsCount > 0 ? (
+                    <M.Badge size="xs" tone={activeHasCritical ? 'danger' : 'warning'}>
+                      {activeAlertsCount}
+                    </M.Badge>
+                  ) : (
+                    <M.Badge size="xs" tone="muted">0</M.Badge>
+                  )}
+                </M.Stack>
+              </M.Button>
+            </M.Stack>
+          </M.ScrollArea>
 
           {activePanel && (
-            <div className="nm-sidebar-footer">
-              <button
-                type="button"
-                className="nm-btn nm-btn-ghost"
+            <M.Stack direction="col" gap={6} layout={{ px: 10, py: 10, border: 'top', flexShrink: 0 }}>
+              <M.Button
                 onClick={() =>
                   setPanelModal({
                     mode: 'edit',
@@ -761,55 +758,61 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
                     description: activePanel.description,
                   })
                 }
+                size="sm"
+                variant="secondary"
+                layout={{ width: '100%' }}
               >
                 {t('editPanel')}
-              </button>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button
-                  type="button"
-                  className="nm-btn nm-btn-sm nm-btn-ghost"
-                  style={{ flex: 1 }}
-                  onClick={() => handleDuplicatePanel(activePanel)}
-                >
+              </M.Button>
+              <M.Stack direction="row" gap={6} align="center" layout={{ width: '100%' }}>
+                <M.Button onClick={() => handleDuplicatePanel(activePanel)} size="xs" variant="ghost" layout={{ flex: 1, width: '100%' }}>
                   {t('duplicatePanel')}
-                </button>
-                <button
-                  type="button"
-                  className="nm-btn nm-btn-sm nm-btn-danger"
-                  style={{ flex: 1 }}
-                  disabled={panels.length <= 1}
-                  onClick={() => void handleDeletePanel(activePanel.id)}
-                >
+                </M.Button>
+                <M.Button onClick={() => void handleDeletePanel(activePanel.id)} disabled={panels.length <= 1} size="xs" variant="destructive" layout={{ flex: 1, width: '100%' }}>
                   {t('deletePanel')}
-                </button>
-              </div>
-            </div>
+                </M.Button>
+              </M.Stack>
+            </M.Stack>
           )}
-        </aside>
+        </M.Stack>
 
         {/* Right Main Canvas */}
-        <main className="nm-main">
+        <M.Stack direction="col" layout={{ width: '100%', height: '100%', minHeight: 0, flex: 1, surface: 'background' }}>
           {!bridge.supportsHostExec && (
-            <div className="nm-inline-banner" style={{ margin: '10px 16px 0' }}>
-              <span>{t('execUnavailable')}</span>
-            </div>
+            <M.Stack direction="row" gap={10} align="center" justify="between" layout={{ px: 16, py: 7, surface: 'warning-soft', border: 'bottom', flexShrink: 0 }}>
+              <M.Text variant="caption" tone="warning">{t('execUnavailable')}</M.Text>
+            </M.Stack>
           )}
 
           {statusToast && (
-            <div className={`nm-toast-bar ${statusToast.tone === 'ok' ? 'nm-toast-ok' : 'nm-toast-warn'}`}>
-              <span>{statusToast.text}</span>
-            </div>
+            <M.Stack
+              direction="row"
+              gap={6}
+              align="center"
+              justify="between"
+              layout={{
+                px: 16,
+                py: 6,
+                surface: statusToast.tone === 'ok' ? 'success-soft' : 'warning-soft',
+                border: 'bottom',
+                flexShrink: 0,
+              }}
+            >
+              <M.Text variant="caption" tone={statusToast.tone === 'ok' ? 'success' : 'warning'} weight="medium">
+                {statusToast.text}
+              </M.Text>
+            </M.Stack>
           )}
 
           {showGlobalAlerts ? (
             <>
-              <header className="nm-topbar">
-                <div className="nm-topbar-left">
-                  <h1 className="nm-page-title">{t('tabAlerts')}</h1>
-                  <span className="nm-page-sub">{t('appSubtitle')}</span>
-                </div>
-              </header>
-              <Suspense fallback={<div className="nm-content">{t('loadingData')}</div>}>
+              <M.Stack direction="row" gap={10} align="center" wrap justify="between" layout={{ minHeight: 48, px: 16, py: 8, border: 'bottom', flexShrink: 0 }}>
+                <M.Stack direction="row" gap={10} align="baseline" wrap layout={{ flex: 1, minWidth: 0 }}>
+                  <M.Text variant="h2" weight="semibold">{t('tabAlerts')}</M.Text>
+                  <M.Text variant="caption" tone="muted">{t('appSubtitle')}</M.Text>
+                </M.Stack>
+              </M.Stack>
+              <Suspense fallback={<M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', p: 16 }}><M.Text variant="caption" tone="muted">{t('loadingData')}</M.Text></M.ScrollArea>}>
                 <AlertsTab
                   alerts={engineSnap.alerts}
                   mutes={mutes}
@@ -830,7 +833,7 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
               </Suspense>
             </>
           ) : focusedHost && activePanel ? (
-            <Suspense fallback={<div className="nm-content">{t('loadingData')}</div>}>
+            <Suspense fallback={<M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', p: 16 }}><M.Text variant="caption" tone="muted">{t('loadingData')}</M.Text></M.ScrollArea>}>
               <HostWorkbench
                 host={focusedHost}
                 state={engineSnap.hosts[focusedHost.hostId]}
@@ -866,12 +869,12 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
             </Suspense>
           ) : activePanel ? (
             <>
-              <header className="nm-topbar">
-                <div className="nm-topbar-left">
-                  <h1 className="nm-page-title">{activePanel.name}</h1>
-                  {activePanel.description && <span className="nm-page-sub">{activePanel.description}</span>}
-                </div>
-              </header>
+              <M.Stack direction="row" gap={10} align="center" wrap justify="between" layout={{ minHeight: 48, px: 16, py: 8, border: 'bottom', flexShrink: 0 }}>
+                <M.Stack direction="row" gap={10} align="baseline" wrap layout={{ flex: 1, minWidth: 0 }}>
+                  <M.Text variant="h2" weight="semibold">{activePanel.name}</M.Text>
+                  {activePanel.description && <M.Text variant="caption" tone="muted">{activePanel.description}</M.Text>}
+                </M.Stack>
+              </M.Stack>
               <FleetOverview
                 panel={activePanel}
                 hosts={activePanelHosts}
@@ -899,74 +902,53 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
               />
             </>
           ) : null}
-        </main>
-      </PluginSplitPane>
+        </M.Stack>
+      </M.SplitPane>
 
       {/* Panel Create / Edit Modal */}
       {panelModal && (
-        <div className="nm-modal-backdrop">
-          <div className="nm-modal-card">
-            <h3 className="nm-panel-card-title">
+        <M.Popover open anchor="nm-panel-trigger" width={340} onClose={() => setPanelModal(null)}>
+          <M.Stack direction="col" gap={10} layout={{ p: 4 }}>
+            <M.Text variant="h3" weight="semibold">
               {panelModal.mode === 'create' ? t('newPanel') : t('editPanel')}
-            </h3>
-            <label className="nm-field-label">
-              <span>{t('panelName')}</span>
-              <input
-                type="text"
-                className="nm-input"
-                maxLength={120}
-                value={panelModal.name}
-                onChange={(e) => setPanelModal((m) => (m ? { ...m, name: e.target.value } : null))}
-              />
-            </label>
-            <label className="nm-field-label">
-              <span>{t('panelDescription')}</span>
-              <textarea
-                className="nm-textarea"
-                rows={3}
-                maxLength={1000}
-                value={panelModal.description}
-                onChange={(e) => setPanelModal((m) => (m ? { ...m, description: e.target.value } : null))}
-              />
-            </label>
-            <div className="nm-modal-actions">
-              <button type="button" className="nm-btn" onClick={() => setPanelModal(null)}>
+            </M.Text>
+            <M.Stack direction="col" gap={4}>
+              <M.Text variant="caption" tone="muted">{t('panelName')}</M.Text>
+              <M.Input size="sm" onChange={(e) => setPanelModal((m) => (m ? { ...m, name: e } : null))} value={String(panelModal.name)} type="text" layout={{ width: '100%' }} />
+            </M.Stack>
+            <M.Stack direction="col" gap={4}>
+              <M.Text variant="caption" tone="muted">{t('panelDescription')}</M.Text>
+              <M.Textarea onChange={(e) => setPanelModal((m) => (m ? { ...m, description: e } : null))} rows={3} value={String(panelModal.description)} />
+            </M.Stack>
+            <M.Stack direction="row" gap={8} align="center" justify="end" layout={{ pt: 2 }}>
+              <M.Button onClick={() => setPanelModal(null)} size="sm" variant="secondary">
                 {t('cancel')}
-              </button>
-              <button
-                type="button"
-                className="nm-btn nm-btn-primary"
-                disabled={!panelModal.name.trim()}
-                onClick={handleSavePanelModal}
-              >
+              </M.Button>
+              <M.Button onClick={handleSavePanelModal} disabled={!panelModal.name.trim()} size="sm" variant="primary">
                 {t('save')}
-              </button>
-            </div>
-          </div>
-        </div>
+              </M.Button>
+            </M.Stack>
+          </M.Stack>
+        </M.Popover>
       )}
 
       {/* Fallback Panel Delete Confirm Modal (when host ui.confirm is unavailable) */}
       {pendingDeletePanelId && (
-        <div className="nm-modal-backdrop">
-          <div className="nm-modal-card">
-            <h3 className="nm-panel-card-title">{t('confirmDeletePanelTitle')}</h3>
-            <p className="nm-panel-card-sub">{t('confirmDeletePanelBody')}</p>
-            <div className="nm-modal-actions">
-              <button type="button" className="nm-btn" onClick={() => setPendingDeletePanelId(null)}>
+        <M.Popover open anchor="nm-panel-trigger" width={340} onClose={() => setPendingDeletePanelId(null)}>
+          <M.Stack direction="col" gap={10} layout={{ p: 4 }}>
+            <M.Text variant="h3" weight="semibold">{t('confirmDeletePanelTitle')}</M.Text>
+            <M.Text variant="caption" tone="muted">{t('confirmDeletePanelBody')}</M.Text>
+            <M.Stack direction="row" gap={8} align="center" justify="end" layout={{ pt: 2 }}>
+              <M.Button onClick={() => setPendingDeletePanelId(null)} size="sm" variant="secondary">
                 {t('cancel')}
-              </button>
-              <button
-                type="button"
-                className="nm-btn nm-btn-danger"
-                onClick={() => executeDeletePanel(pendingDeletePanelId)}
-              >
+              </M.Button>
+              <M.Button onClick={() => executeDeletePanel(pendingDeletePanelId)} size="sm" variant="destructive">
                 {t('deletePanel')}
-              </button>
-            </div>
-          </div>
-        </div>
+              </M.Button>
+            </M.Stack>
+          </M.Stack>
+        </M.Popover>
       )}
-    </div>
+    </M.Stack>
   );
 }

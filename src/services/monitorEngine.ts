@@ -510,8 +510,9 @@ export class MonitorEngine {
           stats.diskReadIops != null || stats.diskWriteIops != null
             ? Number(((stats.diskReadIops ?? 0) + (stats.diskWriteIops ?? 0)).toFixed(1))
             : null;
-        const point: MonitorPoint = {
+        const point: MonitorPoint & { gpu: number | null } = {
           at: primaryNow,
+          gpu: stats.gpu,
           cpu: stats.cpu,
           cpuUser: stats.cpuUser ?? null,
           cpuSystem: stats.cpuSystem ?? null,

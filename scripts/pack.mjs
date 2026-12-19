@@ -5,8 +5,8 @@ const stage = await validateTarget('dist/package');
 const features = stage.manifest.features?.required ?? [];
 const compat = checkPluginCompatibility(stage.manifest, {
   netcattyVersion: '0.0.0',
-  apiVersion: '0.1.0-internal.1',
-  features,
+  apiVersion: '0.2.0',
+  features: [...features, 'views.host-drawn.v2'],
 });
 if (!compat.compatible) {
   throw new Error(compat.errors.join('\n'));

@@ -1,3 +1,4 @@
+import * as M from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo, useState } from 'react';
 import { formatBytes, formatLatency, formatRelativeAge } from '../../domain/formatting';
 import { computeSessionUptimePercent, validateHealthCheckInput } from '../../domain/healthChecks';
@@ -96,188 +97,157 @@ export default function HealthChecksTab({
   };
 
   return (
-    <div className="nm-content">
-      {/* Session SLA & Availability Summary */}
-      <section className="nm-panel-card" style={{ marginBottom: 12 }}>
-        <div className="nm-panel-card-head">
-          <h3 className="nm-panel-card-title">{t('metricSessionSla')}</h3>
-          <span
-            className={`nm-badge nm-mono ${
-              sessionUptimePct == null
-                ? ''
-                : sessionUptimePct >= 99
-                  ? 'nm-badge-ok'
-                  : sessionUptimePct >= 95
-                    ? 'nm-badge-warn'
-                    : 'nm-badge-crit'
-            }`}
-          >
-            {sessionUptimePct != null ? `${sessionUptimePct.toFixed(2)}%` : '--'}
-          </span>
-        </div>
-        <div className="nm-micro-grid nm-mono">
-          <div className="nm-micro-pill">
-            <span className="nm-micro-label">{t('metricSessionSla')}</span>
-            <span className="nm-micro-val">
-              {state?.liveSamples ?? 0} / {state?.totalSamples ?? 0} live
-            </span>
-          </div>
-          <div className="nm-micro-pill">
-            <span className="nm-micro-label">{t('metricSessionTransfer')}</span>
-            <span className="nm-micro-val">
-              ↓{formatBytes(state?.sessionRxBytes ?? 0)} · ↑{formatBytes(state?.sessionTxBytes ?? 0)}
-            </span>
-          </div>
-          <div className="nm-micro-pill">
-            <span className="nm-micro-label">{t('healthChecksTitle')}</span>
-            <span className="nm-micro-val">
-              {Object.values(results).filter((r) => r.ok).length} / {hostChecks.length} OK
-            </span>
-          </div>
-        </div>
-      </section>
+    <M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', px: 16, py: 14 }}>
+      <M.Stack direction="col" gap={12} layout={{ width: '100%' }}>
+        {/* Session SLA & Availability Summary */}
+        <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+          <M.Stack direction="row" gap={8} align="center" justify="between">
+            <M.Text variant="h3" weight="semibold">{t('metricSessionSla')}</M.Text>
+            <M.Badge size="sm" tone={sessionUptimePct == null ? 'muted' : sessionUptimePct >= 99 ? 'success' : 'warning'}>
+              {sessionUptimePct != null ? `${sessionUptimePct.toFixed(2)}%` : '--'}
+            </M.Badge>
+          </M.Stack>
+          <M.Grid columns={3} gap={8} layout={{ width: '100%' }}>
+            <M.Box surface="subtle" radius="sm" layout={{ px: 10, py: 8, gap: 2 }}>
+              <M.Text variant="caption" size="xs" tone="muted">{t('metricSessionSla')}</M.Text>
+              <M.Text variant="mono" size="sm" weight="semibold">
+                {state?.liveSamples ?? 0} / {state?.totalSamples ?? 0} live
+              </M.Text>
+            </M.Box>
+            <M.Box surface="subtle" radius="sm" layout={{ px: 10, py: 8, gap: 2 }}>
+              <M.Text variant="caption" size="xs" tone="muted">{t('metricSessionTransfer')}</M.Text>
+              <M.Text variant="mono" size="sm" weight="semibold">
+                ↓{formatBytes(state?.sessionRxBytes ?? 0)} · ↑{formatBytes(state?.sessionTxBytes ?? 0)}
+              </M.Text>
+            </M.Box>
+            <M.Box surface="subtle" radius="sm" layout={{ px: 10, py: 8, gap: 2 }}>
+              <M.Text variant="caption" size="xs" tone="muted">{t('healthChecksTitle')}</M.Text>
+              <M.Text variant="mono" size="sm" weight="semibold">
+                {Object.values(results).filter((r) => r.ok).length} / {hostChecks.length} OK
+              </M.Text>
+            </M.Box>
+          </M.Grid>
+        </M.Card>
 
-      {/* Add Custom Endpoint Health Check */}
-      <section className="nm-panel-card" style={{ marginBottom: 12 }}>
-        <div className="nm-panel-card-head">
-          <h3 className="nm-panel-card-title">{t('addHealthCheck')}</h3>
-        </div>
-        <div className="nm-toolbar-group" style={{ alignItems: 'flex-end' }}>
-          <label className="nm-field-label" style={{ minWidth: 140 }}>
-            <span>{t('checkName')}</span>
-            <input
-              type="text"
-              className="nm-input"
-              placeholder="API /health"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-          <label className="nm-field-label" style={{ minWidth: 110 }}>
-            <span>{t('checkKind')}</span>
-            <select
-              className="nm-select"
-              value={kind}
-              onChange={(e) => setKind(e.target.value as HealthCheckKind)}
-            >
-              <option value="http">HTTP(S)</option>
-              <option value="tcp">TCP Port</option>
-              <option value="process">Process / Unit</option>
-            </select>
-          </label>
-          <label className="nm-field-label" style={{ flex: 1, minWidth: 200 }}>
-            <span>{t('checkTarget')}</span>
-            <input
-              type="text"
-              className="nm-input nm-mono"
-              placeholder={
-                kind === 'http'
-                  ? 'http://127.0.0.1:8080/health'
-                  : kind === 'tcp'
-                    ? '127.0.0.1'
-                    : 'nginx.service'
-              }
-              value={target}
-              onChange={(e) => setTarget(e.target.value)}
-            />
-          </label>
-          {kind === 'tcp' && (
-            <label className="nm-field-label" style={{ width: 90 }}>
-              <span>{t('checkPort')}</span>
-              <input
-                type="number"
-                className="nm-input nm-mono"
-                min={1}
-                max={65535}
-                value={port}
-                onChange={(e) => setPort(e.target.value)}
+        {/* Add Custom Endpoint Health Check */}
+        <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+          <M.Text variant="h3" weight="semibold">{t('addHealthCheck')}</M.Text>
+          <M.Stack direction="row" gap={8} align="end" wrap>
+            <M.Stack direction="col" gap={4} layout={{ width: 170 }}>
+              <M.Text variant="caption" size="xs" tone="muted">{t('checkName')}</M.Text>
+              <M.Input size="sm" onChange={(e) => setName(e)} placeholder="API /health" value={String(name)} type="text" layout={{ width: '100%' }} />
+            </M.Stack>
+            <M.Stack direction="col" gap={4}>
+              <M.Text variant="caption" size="xs" tone="muted">{t('checkKind')}</M.Text>
+              <M.Select
+                size="sm"
+                value={kind}
+                onChange={(e) => setKind(e as HealthCheckKind)}
+                options={[
+                  { value: 'http', label: 'HTTP(S)' },
+                  { value: 'tcp', label: 'TCP Port' },
+                  { value: 'process', label: 'Process / Unit' },
+                ]}
               />
-            </label>
-          )}
-          {kind === 'http' && (
-            <label className="nm-field-label" style={{ width: 110 }}>
-              <span>{t('checkExpectedStatus')}</span>
-              <input
-                type="number"
-                className="nm-input nm-mono"
-                min={100}
-                max={599}
-                value={expectedStatus}
-                onChange={(e) => setExpectedStatus(e.target.value)}
+            </M.Stack>
+            <M.Stack direction="col" gap={4} layout={{ flex: 1, minWidth: 200 }}>
+              <M.Text variant="caption" size="xs" tone="muted">{t('checkTarget')}</M.Text>
+              <M.Input
+                size="sm"
+                onChange={(e) => setTarget(e)}
+                placeholder={
+                  kind === 'http'
+                    ? 'http://127.0.0.1:8080/health'
+                    : kind === 'tcp'
+                      ? '127.0.0.1'
+                      : 'nginx.service'
+                }
+                value={String(target)}
+                type="text"
+                layout={{ width: '100%' }}
               />
-            </label>
+            </M.Stack>
+            {kind === 'tcp' && (
+              <M.Stack direction="col" gap={4} layout={{ width: 88 }}>
+                <M.Text variant="caption" size="xs" tone="muted">{t('checkPort')}</M.Text>
+                <M.Input size="sm" onChange={(e) => setPort(e)} value={String(port)} type="number" layout={{ width: '100%' }} />
+              </M.Stack>
+            )}
+            {kind === 'http' && (
+              <M.Stack direction="col" gap={4} layout={{ width: 108 }}>
+                <M.Text variant="caption" size="xs" tone="muted">{t('checkExpectedStatus')}</M.Text>
+                <M.Input size="sm" onChange={(e) => setExpectedStatus(e)} value={String(expectedStatus)} type="number" layout={{ width: '100%' }} />
+              </M.Stack>
+            )}
+            <M.Button onClick={handleAdd} size="sm" variant="primary">
+              + {t('addHealthCheck')}
+            </M.Button>
+          </M.Stack>
+          {formError && (
+            <M.Box surface="danger-soft" radius="sm" layout={{ px: 9, py: 6 }}>
+              <M.Text variant="caption" size="xs" tone="danger">{formError}</M.Text>
+            </M.Box>
           )}
-          <button type="button" className="nm-btn nm-btn-primary" onClick={handleAdd}>
-            + {t('addHealthCheck')}
-          </button>
-        </div>
-        {formError && <div className="nm-panel-card-sub" style={{ color: 'var(--plugin-crit)' }}>{formError}</div>}
-      </section>
+        </M.Card>
 
-      {/* Configured Checks List */}
-      <section className="nm-panel-card">
-        <div className="nm-panel-card-head">
-          <h3 className="nm-panel-card-title">
-            {t('healthChecksTitle')} ({hostChecks.length})
-          </h3>
-          <button
-            type="button"
-            className="nm-btn nm-btn-sm nm-btn-primary"
-            disabled={hostChecks.length === 0}
-            onClick={() => void runAll()}
-          >
-            {t('runAllChecks')}
-          </button>
-        </div>
+        {/* Configured Checks List */}
+        <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+          <M.Stack direction="row" gap={8} align="center" justify="between">
+            <M.Text variant="h3" weight="semibold">
+              {t('healthChecksTitle')} ({hostChecks.length})
+            </M.Text>
+            <M.Button onClick={() => void runAll()} disabled={hostChecks.length === 0} size="xs" variant="primary">
+              {t('runAllChecks')}
+            </M.Button>
+          </M.Stack>
 
-        {hostChecks.length === 0 ? (
-          <p className="nm-panel-card-sub">{t('healthChecksEmpty')}</p>
-        ) : (
-          <div className="nm-disk-list">
-            {hostChecks.map((check) => {
-              const res = results[check.id];
-              const busy = Boolean(runningIds[check.id]);
-              return (
-                <div key={check.id} className="nm-alert-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <span className="nm-badge nm-badge-info nm-mono">{check.kind.toUpperCase()}</span>
-                      <strong>{check.name}</strong>
-                      {res && (
-                        <span className={`nm-badge nm-mono ${res.ok ? 'nm-badge-ok' : 'nm-badge-crit'}`}>
-                          {res.statusText}
-                        </span>
-                      )}
-                    </div>
-                    <div className="nm-panel-card-sub nm-mono">
-                      {check.target}
-                      {check.kind === 'tcp' && check.port ? `:${check.port}` : ''}
-                      {res ? ` · ${formatLatency(res.latencyMs)} · ${formatRelativeAge(res.checkedAt, now, locale)}` : ''}
-                    </div>
-                  </div>
-                  <div className="nm-toolbar-group">
-                    <button
-                      type="button"
-                      className="nm-btn nm-btn-sm"
-                      disabled={busy}
-                      onClick={() => void runSingle(check)}
-                    >
-                      {t('runCheck')}
-                    </button>
-                    <button
-                      type="button"
-                      className="nm-btn nm-btn-sm nm-btn-danger"
-                      onClick={() => handleDelete(check.id)}
-                    >
-                      {t('deleteCheck')}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-    </div>
+          {hostChecks.length === 0 ? (
+            <M.Text variant="caption" tone="muted">{t('healthChecksEmpty')}</M.Text>
+          ) : (
+            <M.Stack direction="col" gap={6}>
+              {hostChecks.map((check) => {
+                const res = results[check.id];
+                const busy = Boolean(runningIds[check.id]);
+                return (
+                  <M.Stack
+                    key={check.id}
+                    direction="row"
+                    gap={10}
+                    align="center"
+                    justify="between"
+                    layout={{ px: 10, py: 8, surface: 'subtle', border: 'all', radius: 'sm' }}
+                  >
+                    <M.Stack direction="col" gap={3} layout={{ flex: 1, minWidth: 0 }}>
+                      <M.Stack direction="row" gap={6} align="center" wrap>
+                        <M.Badge size="xs" tone="muted">{check.kind.toUpperCase()}</M.Badge>
+                        <M.Text variant="body" size="sm" weight="semibold">{check.name}</M.Text>
+                        {res && (
+                          <M.Badge size="xs" tone={res.ok ? 'success' : 'danger'}>
+                            {res.statusText}
+                          </M.Badge>
+                        )}
+                      </M.Stack>
+                      <M.Text variant="mono" size="xs" tone="muted" truncate>
+                        {check.target}
+                        {check.kind === 'tcp' && check.port ? `:${check.port}` : ''}
+                        {res ? ` · ${formatLatency(res.latencyMs)} · ${formatRelativeAge(res.checkedAt, now, locale)}` : ''}
+                      </M.Text>
+                    </M.Stack>
+                    <M.Stack direction="row" gap={6} align="center" layout={{ flexShrink: 0 }}>
+                      <M.Button onClick={() => void runSingle(check)} disabled={busy} size="xs" variant="secondary">
+                        {t('runCheck')}
+                      </M.Button>
+                      <M.Button onClick={() => handleDelete(check.id)} size="xs" variant="destructive">
+                        {t('deleteCheck')}
+                      </M.Button>
+                    </M.Stack>
+                  </M.Stack>
+                );
+              })}
+            </M.Stack>
+          )}
+        </M.Card>
+      </M.Stack>
+    </M.ScrollArea>
   );
 }

@@ -1,11 +1,7 @@
+import { chartHistory } from './chartHistory';
+import * as M from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo, useState } from 'react';
-import {
-  PluginDataGrid,
-  PluginMetricChart,
-  type PluginDataGridColumn,
-  type PluginDataGridSort,
-  type PluginMetricChartColor,
-} from '@netcatty/plugin-sdk/host-react';
+import { type PluginDataGridColumn, type PluginDataGridSort, type PluginMetricChartColor } from '@netcatty/plugin-sdk/semantic';
 import { evaluateHostHealth } from '../domain/alerts';
 import {
   formatIops,
@@ -53,7 +49,8 @@ export function CompareView({
 }: CompareViewProps) {
   const [sort, setSort] = useState<PluginDataGridSort | null>({ column: 'health', direction: 'asc' });
   const rangeMs = range * 60_000;
-  const intervalMs = interval * 1_000;
+  const charts = chartHistory(now, rangeMs, interval * 1_000, 128);
+  const intervalMs = charts.intervalMs;
 
   const effectiveSelected = useMemo(() => {
     const valid = selectedHostIds.filter((id) => hosts.some((h) => h.hostId === id)).slice(0, 6);
@@ -139,194 +136,186 @@ export function CompareView({
 
   if (hosts.length < 2) {
     return (
-      <div className="nm-content">
-        <div className="nm-empty">
-          <h3 className="nm-empty-title">{t('viewCompare')}</h3>
-          <p className="nm-empty-body">{t('compareNeedMore')}</p>
-        </div>
-      </div>
+      <M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%' }}>
+        <M.Stack direction="col" gap={8} align="center" justify="center" layout={{ width: '100%', py: 56, px: 24 }}>
+          <M.Text variant="h2" weight="semibold">{t('viewCompare')}</M.Text>
+          <M.Text variant="body" tone="muted">{t('compareNeedMore')}</M.Text>
+        </M.Stack>
+      </M.ScrollArea>
     );
   }
 
   return (
-    <div className="nm-content">
-      <div className="nm-panel-card-sub" style={{ marginBottom: 8 }}>
-        {t('compareSelectHint')}
-      </div>
+    <M.ScrollArea layout={{ flex: 1, minHeight: 0, width: '100%', px: 16, py: 14 }}>
+      <M.Stack direction="col" gap={12} layout={{ width: '100%' }}>
+        <M.Text variant="caption" tone="muted">{t('compareSelectHint')}</M.Text>
 
-      {/* Host Selector Chips (2-6 hosts) */}
-      <div className="nm-compare-chips">
-        {hosts.map((h) => {
-          const active = effectiveSelected.includes(h.hostId);
-          return (
-            <button
-              key={h.hostId}
-              type="button"
-              className={`nm-chip ${active ? 'nm-chip-active' : ''}`}
-              onClick={() => onToggleCompareHost(h.hostId)}
-            >
-              <span>{active ? '✓' : '+'}</span>
-              <span>{h.label}</span>
-            </button>
-          );
-        })}
-      </div>
+        {/* Host Selector Chips (2-6 hosts) */}
+        <M.Stack direction="row" gap={6} align="center" wrap>
+          {hosts.map((h) => {
+            const active = effectiveSelected.includes(h.hostId);
+            return (
+              <M.Button key={h.hostId} onClick={() => onToggleCompareHost(h.hostId)} size="xs" variant="secondary" active={active}>
+                {active ? '✓ ' : '+ '}
+                {h.label}
+              </M.Button>
+            );
+          })}
+        </M.Stack>
 
-      {/* 5 Synchronized Multi-Host Overlay Charts: CPU, Memory, Network, Disk I/O, Latency */}
-      <div className="nm-chart-grid">
-        <section className="nm-panel-card">
-          <div className="nm-panel-card-head">
-            <h3 className="nm-panel-card-title">{t('metricCpu')} (%)</h3>
-            <span className="nm-panel-card-sub nm-mono">{comparedHosts.length} hosts</span>
-          </div>
-          <PluginMetricChart
-            variant="line"
-            height={165}
-            rangeMs={rangeMs}
-            intervalMs={intervalMs}
-            endAt={now}
-            min={0}
-            max={100}
-            showGrid
-            showAxes
-            showLegend
-            interactive
-            ariaLabel={`${t('viewCompare')} ${t('metricCpu')}`}
-            thresholds={[{ value: thresholds.cpuWarning, tone: 'warning' }, { value: thresholds.cpuCritical, tone: 'critical' }]}
-            series={comparedHosts.map(({ host, state, color }) => ({
-              id: host.hostId,
-              label: host.label,
-              color,
-              unit: '%',
-              points: (state?.points ?? []).map((p) => ({ at: p.at, value: p.cpu })),
-            }))}
-          />
-        </section>
+        {/* 5 Synchronized Multi-Host Overlay Charts: CPU, Memory, Network, Disk I/O, Latency */}
+        <M.Grid columns={2} gap={12} layout={{ width: '100%' }}>
+          <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+            <M.Stack direction="row" gap={8} align="center" justify="between">
+              <M.Text variant="h3" weight="semibold">{t('metricCpu')} (%)</M.Text>
+              <M.Text variant="mono" size="xs" tone="muted">{comparedHosts.length} hosts</M.Text>
+            </M.Stack>
+            <M.MetricChart
+              variant="line"
+              height={165}
+              rangeMs={rangeMs}
+              intervalMs={intervalMs}
+              endAt={now}
+              min={0}
+              max={100}
+              showGrid
+              showAxes
+              showLegend
+              interactive
+              ariaLabel={`${t('viewCompare')} ${t('metricCpu')}`}
+              thresholds={[{ value: thresholds.cpuWarning, tone: 'warning' }, { value: thresholds.cpuCritical, tone: 'critical' }]}
+              series={comparedHosts.map(({ host, state, color }) => ({
+                id: host.hostId,
+                label: host.label,
+                color,
+                unit: '%',
+                points: charts.series(state?.points ?? [], (p) => p.cpu),
+              }))}
+              layout={{ width: '100%', height: 165 }}
+            />
+          </M.Card>
 
-        <section className="nm-panel-card">
-          <div className="nm-panel-card-head">
-            <h3 className="nm-panel-card-title">{t('metricMemory')} (%)</h3>
-            <span className="nm-panel-card-sub nm-mono">{comparedHosts.length} hosts</span>
-          </div>
-          <PluginMetricChart
-            variant="line"
-            height={165}
-            rangeMs={rangeMs}
-            intervalMs={intervalMs}
-            endAt={now}
-            min={0}
-            max={100}
-            showGrid
-            showAxes
-            showLegend
-            interactive
-            ariaLabel={`${t('viewCompare')} ${t('metricMemory')}`}
-            thresholds={[{ value: thresholds.memoryWarning, tone: 'warning' }, { value: thresholds.memoryCritical, tone: 'critical' }]}
-            series={comparedHosts.map(({ host, state, color }) => ({
-              id: host.hostId,
-              label: host.label,
-              color,
-              unit: '%',
-              points: (state?.points ?? []).map((p) => ({ at: p.at, value: p.memory })),
-            }))}
-          />
-        </section>
+          <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+            <M.Stack direction="row" gap={8} align="center" justify="between">
+              <M.Text variant="h3" weight="semibold">{t('metricMemory')} (%)</M.Text>
+              <M.Text variant="mono" size="xs" tone="muted">{comparedHosts.length} hosts</M.Text>
+            </M.Stack>
+            <M.MetricChart
+              variant="line"
+              height={165}
+              rangeMs={rangeMs}
+              intervalMs={intervalMs}
+              endAt={now}
+              min={0}
+              max={100}
+              showGrid
+              showAxes
+              showLegend
+              interactive
+              ariaLabel={`${t('viewCompare')} ${t('metricMemory')}`}
+              thresholds={[{ value: thresholds.memoryWarning, tone: 'warning' }, { value: thresholds.memoryCritical, tone: 'critical' }]}
+              series={comparedHosts.map(({ host, state, color }) => ({
+                id: host.hostId,
+                label: host.label,
+                color,
+                unit: '%',
+                points: charts.series(state?.points ?? [], (p) => p.memory),
+              }))}
+              layout={{ width: '100%', height: 165 }}
+            />
+          </M.Card>
 
-        <section className="nm-panel-card">
-          <div className="nm-panel-card-head">
-            <h3 className="nm-panel-card-title">{t('metricNetwork')} (RX + TX)</h3>
-            <span className="nm-panel-card-sub nm-mono">bytes/s</span>
-          </div>
-          <PluginMetricChart
-            variant="line"
-            height={165}
-            rangeMs={rangeMs}
-            intervalMs={intervalMs}
-            endAt={now}
-            min={0}
-            max="auto"
-            showGrid
-            showAxes
-            showLegend
-            interactive
-            ariaLabel={`${t('viewCompare')} ${t('metricNetwork')}`}
-            series={comparedHosts.map(({ host, state, color }) => ({
-              id: host.hostId,
-              label: host.label,
-              color,
-              unit: 'bytes/s',
-              points: (state?.points ?? []).map((p) => ({
-                at: p.at,
-                value: p.rx != null || p.tx != null ? (p.rx ?? 0) + (p.tx ?? 0) : null,
-              })),
-            }))}
-          />
-        </section>
+          <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+            <M.Stack direction="row" gap={8} align="center" justify="between">
+              <M.Text variant="h3" weight="semibold">{t('metricNetwork')} (RX + TX)</M.Text>
+              <M.Text variant="mono" size="xs" tone="muted">bytes/s</M.Text>
+            </M.Stack>
+            <M.MetricChart
+              variant="line"
+              height={165}
+              rangeMs={rangeMs}
+              intervalMs={intervalMs}
+              endAt={now}
+              min={0}
+              max="auto"
+              showGrid
+              showAxes
+              showLegend
+              interactive
+              ariaLabel={`${t('viewCompare')} ${t('metricNetwork')}`}
+              series={comparedHosts.map(({ host, state, color }) => ({
+                id: host.hostId,
+                label: host.label,
+                color,
+                unit: 'bytes/s',
+                points: charts.series(state?.points ?? [], (p) => (p.rx != null || p.tx != null ? (p.rx ?? 0) + (p.tx ?? 0) : null)),
+              }))}
+              layout={{ width: '100%', height: 165 }}
+            />
+          </M.Card>
 
-        <section className="nm-panel-card">
-          <div className="nm-panel-card-head">
-            <h3 className="nm-panel-card-title">{t('metricDiskIo')} (R + W)</h3>
-            <span className="nm-panel-card-sub nm-mono">bytes/s</span>
-          </div>
-          <PluginMetricChart
-            variant="line"
-            height={165}
-            rangeMs={rangeMs}
-            intervalMs={intervalMs}
-            endAt={now}
-            min={0}
-            max="auto"
-            showGrid
-            showAxes
-            showLegend
-            interactive
-            ariaLabel={`${t('viewCompare')} ${t('metricDiskIo')}`}
-            series={comparedHosts.map(({ host, state, color }) => ({
-              id: host.hostId,
-              label: host.label,
-              color,
-              unit: 'bytes/s',
-              points: (state?.points ?? []).map((p) => ({
-                at: p.at,
-                value: p.diskRead != null || p.diskWrite != null ? (p.diskRead ?? 0) + (p.diskWrite ?? 0) : null,
-              })),
-            }))}
-          />
-        </section>
+          <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+            <M.Stack direction="row" gap={8} align="center" justify="between">
+              <M.Text variant="h3" weight="semibold">{t('metricDiskIo')} (R + W)</M.Text>
+              <M.Text variant="mono" size="xs" tone="muted">bytes/s</M.Text>
+            </M.Stack>
+            <M.MetricChart
+              variant="line"
+              height={165}
+              rangeMs={rangeMs}
+              intervalMs={intervalMs}
+              endAt={now}
+              min={0}
+              max="auto"
+              showGrid
+              showAxes
+              showLegend
+              interactive
+              ariaLabel={`${t('viewCompare')} ${t('metricDiskIo')}`}
+              series={comparedHosts.map(({ host, state, color }) => ({
+                id: host.hostId,
+                label: host.label,
+                color,
+                unit: 'bytes/s',
+                points: charts.series(state?.points ?? [], (p) => (p.diskRead != null || p.diskWrite != null ? (p.diskRead ?? 0) + (p.diskWrite ?? 0) : null)),
+              }))}
+              layout={{ width: '100%', height: 165 }}
+            />
+          </M.Card>
 
-        <section className="nm-panel-card">
-          <div className="nm-panel-card-head">
-            <h3 className="nm-panel-card-title">{t('metricLatency')}</h3>
-            <span className="nm-panel-card-sub nm-mono">ms</span>
-          </div>
-          <PluginMetricChart
-            variant="line"
-            height={165}
-            rangeMs={rangeMs}
-            intervalMs={intervalMs}
-            endAt={now}
-            min={0}
-            max="auto"
-            showGrid
-            showAxes
-            showLegend
-            interactive
-            ariaLabel={`${t('viewCompare')} ${t('metricLatency')}`}
-            thresholds={[{ value: thresholds.latencyWarningMs, tone: 'warning' }]}
-            series={comparedHosts.map(({ host, state, color }) => ({
-              id: host.hostId,
-              label: host.label,
-              color,
-              unit: 'ms',
-              points: (state?.points ?? []).map((p) => ({ at: p.at, value: p.latencyMs })),
-            }))}
-          />
-        </section>
-      </div>
+          <M.Card padding={14} layout={{ gap: 10, radius: 'md' }}>
+            <M.Stack direction="row" gap={8} align="center" justify="between">
+              <M.Text variant="h3" weight="semibold">{t('metricLatency')}</M.Text>
+              <M.Text variant="mono" size="xs" tone="muted">ms</M.Text>
+            </M.Stack>
+            <M.MetricChart
+              variant="line"
+              height={165}
+              rangeMs={rangeMs}
+              intervalMs={intervalMs}
+              endAt={now}
+              min={0}
+              max="auto"
+              showGrid
+              showAxes
+              showLegend
+              interactive
+              ariaLabel={`${t('viewCompare')} ${t('metricLatency')}`}
+              thresholds={[{ value: thresholds.latencyWarningMs, tone: 'warning' }]}
+              series={comparedHosts.map(({ host, state, color }) => ({
+                id: host.hostId,
+                label: host.label,
+                color,
+                unit: 'ms',
+                points: charts.series(state?.points ?? [], (p) => p.latencyMs),
+              }))}
+              layout={{ width: '100%', height: 165 }}
+            />
+          </M.Card>
+        </M.Grid>
 
-      {/* Side-by-Side KPI Matrix */}
-      <div className="nm-grid-wrap" style={{ minHeight: 180 }}>
-        <PluginDataGrid
+        {/* Side-by-Side KPI Matrix */}
+        <M.DataGrid
           columns={columns}
           rows={rows}
           sort={sort}
@@ -336,8 +325,9 @@ export function CompareView({
             if (row?._hostId) onInspectHost(row._hostId);
           }}
           emptyMessage={t('compareNeedMore')}
+          layout={{ width: '100%', minHeight: 240 }}
         />
-      </div>
-    </div>
+      </M.Stack>
+    </M.ScrollArea>
   );
 }

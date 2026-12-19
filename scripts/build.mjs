@@ -16,7 +16,6 @@ const result = await build({
   format: 'esm',
   platform: 'browser',
   target: 'es2022',
-  loader: { '.css': 'text' },
   define: { 'process.env.NODE_ENV': '"production"' },
   legalComments: 'eof',
   metafile: true,
