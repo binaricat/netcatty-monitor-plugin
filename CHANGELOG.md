@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- Publish for the GPUI v2 marketplace with API 0.2. Compose advanced controls from basic host views and bind layout and clipboard services. Electron stays on the v1 marketplace.
+
 ## 0.2.6
 
 ### SDK & Runtime Maintenance

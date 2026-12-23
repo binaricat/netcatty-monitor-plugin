@@ -15,6 +15,7 @@ const result = await build({
   minify: true,
   format: 'esm',
   platform: 'browser',
+  alias: { '@netcatty/plugin-sdk/semantic': '@netcatty/plugin-sdk/semantic-gpui' },
   target: 'es2022',
   define: { 'process.env.NODE_ENV': '"production"' },
   legalComments: 'eof',

@@ -1,11 +1,12 @@
 import React from 'react';
 import { definePlugin } from '@netcatty/plugin-sdk';
-import { registerHostReactView } from '@netcatty/plugin-sdk/semantic';
+import { bindEnvironment, registerHostReactView } from '@netcatty/plugin-sdk/semantic-gpui';
 import { MONITOR_WORKBENCH_VIEW_ID } from './services/hostBridge';
 import { MonitorWorkbench } from './ui/MonitorWorkbench';
 
 export default definePlugin({
   activate(context) {
+    bindEnvironment(context.views, context.environment, context.clipboard);
     context.subscriptions.add(
       registerHostReactView(
         context.views,
