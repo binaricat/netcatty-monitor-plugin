@@ -68,6 +68,15 @@ export interface MonitorWorkbenchProps {
   bridgeOverride?: MonitorHostBridge;
 }
 
+const panelField = {
+  width: '100%',
+  surface: 'background',
+  border: 'all',
+  radiusPx: 8,
+  pl: 12,
+  pr: 12,
+} as const;
+
 export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchProps) {
   const [locale, setLocale] = useState(() => resolveMonitorLocale(context.environment?.locale));
   const [theme, setTheme] = useState(() => context.environment?.theme ?? 'dark');
@@ -907,24 +916,43 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
 
       {/* Panel Create / Edit Modal */}
       {panelModal && (
-        <M.Popover open anchor="nm-panel-trigger" width={340} onClose={() => setPanelModal(null)}>
-          <M.Stack direction="col" gap={10} layout={{ p: 4 }}>
-            <M.Text variant="h3" weight="semibold">
+        <M.Popover open anchor="nm-panel-trigger" width={384} onClose={() => setPanelModal(null)}>
+          <M.Stack direction="col" gap={16} layout={{ p: 20 }}>
+            <M.Text variant="h3" fontSize={16} lineHeight={22} weight="semibold">
               {panelModal.mode === 'create' ? t('newPanel') : t('editPanel')}
             </M.Text>
-            <M.Stack direction="col" gap={4}>
-              <M.Text variant="caption" tone="muted">{t('panelName')}</M.Text>
-              <M.Input size="sm" onChange={(e) => setPanelModal((m) => (m ? { ...m, name: e } : null))} value={String(panelModal.name)} type="text" layout={{ width: '100%' }} />
+            <M.Stack direction="col" gap={6}>
+              <M.Text size="sm" weight="medium">{t('panelName')}</M.Text>
+              <M.Input
+                size="md"
+                type="text"
+                value={panelModal.name}
+                placeholder={t('panelNamePlaceholder')}
+                fontSize={13}
+                layout={{ ...panelField, height: 36, ariaLabel: t('panelName'), tabIndex: 0, autoFocus: true }}
+                onChange={(name) => setPanelModal((m) => (m ? { ...m, name } : null))}
+              />
             </M.Stack>
-            <M.Stack direction="col" gap={4}>
-              <M.Text variant="caption" tone="muted">{t('panelDescription')}</M.Text>
-              <M.Textarea onChange={(e) => setPanelModal((m) => (m ? { ...m, description: e } : null))} rows={3} value={String(panelModal.description)} />
+            <M.Stack direction="col" gap={6}>
+              <M.Stack direction="row" align="center" gap={6}>
+                <M.Text size="sm" weight="medium">{t('panelDescription')}</M.Text>
+                <M.Text variant="caption" tone="muted">{t('optional')}</M.Text>
+              </M.Stack>
+              <M.Textarea
+                rows={3}
+                value={panelModal.description}
+                placeholder={t('panelDescriptionPlaceholder')}
+                fontSize={13}
+                lineHeight={20}
+                layout={{ ...panelField, height: 80, pt: 8, pb: 8, ariaLabel: t('panelDescription'), tabIndex: 0 }}
+                onChange={(description) => setPanelModal((m) => (m ? { ...m, description } : null))}
+              />
             </M.Stack>
             <M.Stack direction="row" gap={8} align="center" justify="end" layout={{ pt: 2 }}>
-              <M.Button onClick={() => setPanelModal(null)} size="sm" variant="secondary">
+              <M.Button onClick={() => setPanelModal(null)} size="md" variant="outline" layout={{ minWidth: 72 }}>
                 {t('cancel')}
               </M.Button>
-              <M.Button onClick={handleSavePanelModal} disabled={!panelModal.name.trim()} size="sm" variant="primary">
+              <M.Button onClick={handleSavePanelModal} disabled={!panelModal.name.trim()} size="md" variant="primary" layout={{ minWidth: 72 }}>
                 {t('save')}
               </M.Button>
             </M.Stack>
