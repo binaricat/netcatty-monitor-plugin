@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+- Align the search field, filter and view switches, dropdowns and panel actions at 28px. Use matching corners and a visible search field border.
+
 ## 0.3.1
 
 - Place panel actions beside the title so search, filters and view controls fit on one line at 1440px. Match the original CPU, memory and latency sparkline heights and metric spacing.

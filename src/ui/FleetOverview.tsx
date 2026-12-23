@@ -58,6 +58,9 @@ export interface FleetOverviewProps {
   onExportSnapshot: (format: 'json' | 'md') => void;
 }
 
+// Match GPUI's small search and select controls, including the pill group's border.
+const toolbarControl = { height: 28, radius: 'md' } as const;
+
 const OPTIONAL_TABLE_COLUMNS = [
   'health',
   'cpu',
@@ -384,16 +387,16 @@ export function FleetOverview({
           {panel.description && <M.Text variant="caption" tone="muted">{panel.description}</M.Text>}
         </M.Stack>
         <M.Stack direction="row" gap={6} align="center" wrap>
-          <M.Button onClick={onToggleRunning} size="xs" variant={running ? 'secondary' : 'primary'}>
+          <M.Button onClick={onToggleRunning} size="sm" variant={running ? 'secondary' : 'primary'}>
             {running ? t('stopMonitoring') : t('startMonitoring')}
           </M.Button>
-          <M.Button onClick={onRefreshNow} size="xs" variant="ghost">
+          <M.Button onClick={onRefreshNow} size="sm" variant="ghost">
             {t('refreshNow')}
           </M.Button>
-          <M.Button onClick={() => onExportSnapshot('json')} size="xs" variant="ghost">
+          <M.Button onClick={() => onExportSnapshot('json')} size="sm" variant="ghost">
             JSON
           </M.Button>
-          <M.Button onClick={() => onExportSnapshot('md')} size="xs" variant="ghost">
+          <M.Button onClick={() => onExportSnapshot('md')} size="sm" variant="ghost">
             {t('exportMarkdown')}
           </M.Button>
           <M.Button onClick={onAddHosts} size="sm" variant="primary">
@@ -457,8 +460,9 @@ export function FleetOverview({
       {/* Filter & Controls Toolbar */}
       <M.Stack direction="row" gap={8} align="center" wrap justify="between" layout={{ px: 16, py: 8, border: 'bottom', flexShrink: 0 }}>
         <M.Stack direction="row" gap={6} align="center" wrap>
-          <M.Input size="sm" onChange={(e) => setSearch(e)} placeholder={t('searchHosts')} value={String(search)} type="search" layout={{ width: 205 }} />
+          <M.Input size="sm" onChange={(e) => setSearch(e)} placeholder={t('searchHosts')} value={String(search)} type="search" layout={{ ...toolbarControl, width: 205 }} />
           <M.Tabs
+            layout={toolbarControl}
             variant="pill"
             value={filterMode}
             onChange={(v) => setFilterMode(v as FleetFilterMode)}
@@ -472,6 +476,7 @@ export function FleetOverview({
 
         <M.Stack direction="row" gap={6} align="center" wrap>
           <M.Tabs
+            layout={toolbarControl}
             variant="pill"
             value={panel.view}
             onChange={(v) => onUpdatePanel({ view: v as MonitorPanel['view'] })}
@@ -484,6 +489,7 @@ export function FleetOverview({
           />
 
           <M.Select
+            layout={toolbarControl}
             size="sm"
             value={String(panel.interval)}
             onChange={(e) => onUpdatePanel({ interval: Number(e) as MonitorInterval })}
@@ -494,6 +500,7 @@ export function FleetOverview({
           />
 
           <M.Select
+            layout={toolbarControl}
             size="sm"
             value={String(panel.range)}
             onChange={(e) => onUpdatePanel({ range: Number(e) as MonitorRangeMinutes })}
@@ -504,6 +511,7 @@ export function FleetOverview({
           />
 
           <M.Select
+            layout={toolbarControl}
             size="sm"
             value={panel.sort}
             onChange={(e) => onUpdatePanel({ sort: e as MonitorPanel['sort'] })}
@@ -518,7 +526,7 @@ export function FleetOverview({
 
           {panel.view === 'list' && (
             <>
-              <M.Button onClick={() => setColsOpen((v) => !v)} size="xs" variant="secondary" anchorId="nm-cols-trigger">
+              <M.Button onClick={() => setColsOpen((v) => !v)} size="sm" variant="secondary" anchorId="nm-cols-trigger">
                 {t('columns')}
               </M.Button>
               <M.Popover anchor="nm-cols-trigger" open={colsOpen} onClose={() => setColsOpen(false)}>
