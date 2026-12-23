@@ -4,6 +4,18 @@ import type { LogPriorityFilter, MonitorOsFamily, SystemLogSource } from './type
 
 export const DROPBEAR_MAX_COMMAND_BYTES = 8192;
 
+function encodePowerShellCommand(script: string): string {
+  const bytes = new Uint8Array(script.length * 2);
+  for (let i = 0; i < script.length; i += 1) {
+    const codeUnit = script.charCodeAt(i);
+    bytes[i * 2] = codeUnit & 0xff;
+    bytes[i * 2 + 1] = codeUnit >>> 8;
+  }
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${btoa(binary)}`;
+}
+
 const LINUX_DISK_AWK = String.raw`awk '
   $0 == "__NETCATTY_DF__" { in_df = 1; next }
   !in_df {
@@ -159,7 +171,7 @@ export function buildWindowsStatsCommand(): string {
     `$disks=(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object { $t=[math]::Round($_.Size/1GB,4); $u=[math]::Round(($_.Size-$_.FreeSpace)/1GB,4); $p=if($_.Size -gt 0){[int][math]::Round(($_.Size-$_.FreeSpace)*100/$_.Size)}else{0}; "$($_.DeviceID):$($u):$($t):$($p):$($_.FileSystem)" }) -join ','`,
     `Write-Output ("OSFAM:windows|CPU:{0}|CORES:{1}|MEMINFO:{2} {3} 0 0 0 0|DISKS:{4}|HOST:{5}|OS:{6}|KERNEL:{7}|UPTIME:{8}" -f $cpuStr,$cores,$mt,$mf,$disks,$env:COMPUTERNAME,$os.Caption,$os.Version,$up)`,
   ].join('; ');
-  return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
+  return encodePowerShellCommand(ps);
 }
 
 export function buildWindowsProcessesCommand(limit = 150): string {
@@ -169,7 +181,7 @@ export function buildWindowsProcessesCommand(limit = 150): string {
     `$tot=(Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize`,
     `Get-Process | Sort-Object -Property CPU -Descending | Select-Object -First ${safeLimit} | ForEach-Object { $rss=[int]($_.WorkingSet64/1024); $mp=if($tot -gt 0){[math]::Round($rss*100/$tot,1)}else{0}; $cpu=if($null -ne $_.CPU){[math]::Round($_.CPU,1)}else{0}; $cmd=if($_.Path){$_.Path}else{$_.ProcessName}; "{0}\`t{1}\`t{2}\`t{3}\`t{4}\`t{5}\`t{6}\`t{7}" -f $_.Id,'-', $cpu, $mp, $rss, 'R', '-', $cmd }`,
   ].join('; ');
-  return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
+  return encodePowerShellCommand(ps);
 }
 
 export function buildProcessesCommand(limit = 150, osFamily?: MonitorOsFamily): string {
@@ -186,7 +198,7 @@ export function buildWindowsServicesCommand(): string {
     `Write-Output '__NC_WINSVC__'`,
     `Get-Service | Select-Object -First 200 | ForEach-Object { "{0}\`t{1}\`t{2}\`t{3}" -f $_.Name,$_.StartType,$_.Status,$_.DisplayName }`,
   ].join('; ');
-  return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
+  return encodePowerShellCommand(ps);
 }
 
 export function buildServicesAndContainersCommand(osFamily?: MonitorOsFamily): string {
@@ -221,7 +233,7 @@ export function buildWindowsPortsCommand(): string {
     `Write-Output '__NC_SOCKSUMMARY__'`,
     `Get-NetTCPConnection -ErrorAction SilentlyContinue | Group-Object -Property State | ForEach-Object { "{0}:{1}" -f $_.Name.ToUpper(),$_.Count }`,
   ].join('; ');
-  return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
+  return encodePowerShellCommand(ps);
 }
 
 export function buildPortsCommand(osFamily?: MonitorOsFamily): string {
@@ -251,7 +263,7 @@ export function buildWindowsSystemAuditCommand(): string {
     `Write-Output '__NC_IFACES__'`,
     `Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { "{0}\`tUP\`t{1}/{2}" -f $_.InterfaceAlias,$_.IPAddress,$_.PrefixLength }`,
   ].join('; ');
-  return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
+  return encodePowerShellCommand(ps);
 }
 
 /**
@@ -330,7 +342,7 @@ export function buildSystemLogsCommand(
   if (source === 'windows' || osFamily === 'windows') {
     const levelFilter = priority === 'err' ? ' -Level 1,2' : priority === 'warn' ? ' -Level 1,2,3' : '';
     const ps = `Get-WinEvent -FilterHashtable @{LogName='System'${levelFilter ? (priority === 'err' ? ';Level=1,2' : ';Level=1,2,3') : ''}} -MaxEvents ${safeLines} -ErrorAction SilentlyContinue | ForEach-Object { "{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}: {3}" -f $_.TimeCreated,$_.LevelDisplayName,$_.ProviderName,($_.Message -replace '[\\r\\n]+',' ') }`;
-    return `powershell -NoProfile -NonInteractive -Command "${ps.replace(/"/g, '\\"')}"`;
+    return encodePowerShellCommand(ps);
   }
   if (source === 'dmesg') {
     return `LC_ALL=C dmesg -T 2>/dev/null | tail -n ${safeLines} || dmesg 2>/dev/null | tail -n ${safeLines}`;
@@ -398,7 +410,7 @@ export function buildProcessSignalCommand(
   }
   if (osFamily === 'windows') {
     const force = signal === 'SIGKILL' ? ' -Force' : '';
-    return `powershell -NoProfile -NonInteractive -Command "Stop-Process -Id ${pid}${force} -ErrorAction Stop"`;
+    return encodePowerShellCommand(`Stop-Process -Id ${pid}${force} -ErrorAction Stop`);
   }
   return `kill -s ${signal} ${pid}`;
 }
@@ -422,14 +434,14 @@ export function buildPingCommand(target: string, osFamily?: MonitorOsFamily): st
 export function buildDnsLookupCommand(target: string, osFamily?: MonitorOsFamily): string {
   const safe = validateNetworkTarget(target);
   if (osFamily === 'windows') {
-    return `powershell -NoProfile -NonInteractive -Command "Resolve-DnsName -Name '${safe}' -ErrorAction Stop | Format-Table -AutoSize"`;
+    return encodePowerShellCommand(`Resolve-DnsName -Name '${safe}' -ErrorAction Stop | Format-Table -AutoSize`);
   }
   return `if command -v dig >/dev/null 2>&1; then dig +noall +answer +stats '${safe}' 2>&1; elif command -v getent >/dev/null 2>&1; then getent hosts -- '${safe}' 2>&1; elif command -v nslookup >/dev/null 2>&1; then nslookup '${safe}' 2>&1; else host '${safe}' 2>&1; fi`;
 }
 
 export function buildInterfacesCommand(osFamily?: MonitorOsFamily): string {
   if (osFamily === 'windows') {
-    return `powershell -NoProfile -NonInteractive -Command "Get-NetIPAddress | Select-Object InterfaceAlias,AddressFamily,IPAddress,PrefixLength | Format-Table -AutoSize"`;
+    return encodePowerShellCommand('Get-NetIPAddress | Select-Object InterfaceAlias,AddressFamily,IPAddress,PrefixLength | Format-Table -AutoSize');
   }
   return `if command -v ip >/dev/null 2>&1; then LC_ALL=C ip -br addr 2>&1; else LC_ALL=C ifconfig 2>&1; fi`;
 }

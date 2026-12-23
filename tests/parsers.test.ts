@@ -111,10 +111,26 @@ test('command builders reject shell injection and leading-dash option injection'
   assert.match(buildServiceActionCommand('nginx.service', 'reload'), /SYSTEMCTL_PAGER= systemctl --no-ask-password reload -- 'nginx\.service'/);
   assert.match(buildContainerLogsCommand('podman', 'web_api-1', 50), /podman logs --tail 50 --timestamps -- 'web_api-1'/);
   assert.equal(buildContainerActionCommand('docker', 'a1b2c3d4e5f6', 'restart'), "docker restart -- 'a1b2c3d4e5f6' 2>&1");
-  assert.match(buildWindowsStatsCommand(), /\$cpuStr=if\(\$null -ne \$cpu\)/);
-  assert.match(buildProcessesCommand(100, 'windows'), /Get-Process/);
-  assert.match(buildPortsCommand('windows'), /Get-NetTCPConnection/);
-  assert.match(buildServicesAndContainersCommand('windows'), /Get-Service/);
+});
+
+test('Windows PowerShell collector commands use UTF-16LE encoded commands', () => {
+  const windowsCommands: Array<[string, RegExp[]]> = [
+    [buildWindowsStatsCommand(), [/\$cpuStr=if\(\$null -ne \$cpu\)/, /-Filter "DriveType=3"/]],
+    [buildProcessesCommand(100, 'windows'), [/Get-Process/]],
+    [buildPortsCommand('windows'), [/Get-NetTCPConnection/]],
+    [buildServicesAndContainersCommand('windows'), [/Get-Service/]],
+    [buildSystemAuditCommand('windows'), [/Get-NetIPAddress/]],
+    [buildSystemLogsCommand('windows', 50, 'warn'), [/Get-WinEvent/]],
+  ];
+
+  for (const [command, expectedScriptPatterns] of windowsCommands) {
+    assert.match(command, /^powershell\.exe -NoProfile -NonInteractive -EncodedCommand [A-Za-z0-9+/]+=*$/);
+    assert.doesNotMatch(command, /["\\]/, 'Encoded PowerShell commands must be safe to pass through cmd.exe');
+    const encoded = command.match(/-EncodedCommand ([A-Za-z0-9+/]+=*)$/)?.[1];
+    assert.ok(encoded, `Expected an encoded PowerShell command, received: ${command}`);
+    const script = Buffer.from(encoded, 'base64').toString('utf16le');
+    for (const pattern of expectedScriptPatterns) assert.match(script, pattern);
+  }
 });
 
 test('parsePrimaryStatsOutput computes Linux CPU/per-core/MemAvailable/net/disk-IO deltas accurately', () => {
