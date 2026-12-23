@@ -878,12 +878,6 @@ export function MonitorWorkbench({ context, bridgeOverride }: MonitorWorkbenchPr
             </Suspense>
           ) : activePanel ? (
             <>
-              <M.Stack direction="row" gap={10} align="center" wrap justify="between" layout={{ minHeight: 48, px: 16, py: 8, border: 'bottom', flexShrink: 0 }}>
-                <M.Stack direction="row" gap={10} align="baseline" wrap layout={{ flex: 1, minWidth: 0 }}>
-                  <M.Text variant="h2" weight="semibold">{activePanel.name}</M.Text>
-                  {activePanel.description && <M.Text variant="caption" tone="muted">{activePanel.description}</M.Text>}
-                </M.Stack>
-              </M.Stack>
               <FleetOverview
                 panel={activePanel}
                 hosts={activePanelHosts}

@@ -378,6 +378,30 @@ export function FleetOverview({
 
   return (
     <M.Stack direction="col" layout={{ width: '100%', height: '100%', minHeight: 0, flex: 1 }}>
+      <M.Stack direction="row" gap={10} align="center" wrap justify="between" layout={{ minHeight: 48, px: 16, py: 8, border: 'bottom', flexShrink: 0 }}>
+        <M.Stack direction="row" gap={10} align="baseline" wrap layout={{ flex: 1, minWidth: 0 }}>
+          <M.Text variant="h2" weight="semibold">{panel.name}</M.Text>
+          {panel.description && <M.Text variant="caption" tone="muted">{panel.description}</M.Text>}
+        </M.Stack>
+        <M.Stack direction="row" gap={6} align="center" wrap>
+          <M.Button onClick={onToggleRunning} size="xs" variant={running ? 'secondary' : 'primary'}>
+            {running ? t('stopMonitoring') : t('startMonitoring')}
+          </M.Button>
+          <M.Button onClick={onRefreshNow} size="xs" variant="ghost">
+            {t('refreshNow')}
+          </M.Button>
+          <M.Button onClick={() => onExportSnapshot('json')} size="xs" variant="ghost">
+            JSON
+          </M.Button>
+          <M.Button onClick={() => onExportSnapshot('md')} size="xs" variant="ghost">
+            {t('exportMarkdown')}
+          </M.Button>
+          <M.Button onClick={onAddHosts} size="sm" variant="primary">
+            + {t('addHosts')}
+          </M.Button>
+        </M.Stack>
+      </M.Stack>
+
       {/* Unified Architectural KPI Summary Strip */}
       <M.Grid columns={6} gap={0} layout={{ width: '100%', surface: 'subtle', border: 'bottom', flexShrink: 0 }}>
         <M.Stack direction="col" gap={4} layout={{ px: 16, py: 11, border: 'right', minWidth: 0 }}>
@@ -509,22 +533,6 @@ export function FleetOverview({
               </M.Popover>
             </>
           )}
-
-          <M.Button onClick={onToggleRunning} size="xs" variant={running ? 'secondary' : 'primary'}>
-            {running ? t('stopMonitoring') : t('startMonitoring')}
-          </M.Button>
-          <M.Button onClick={onRefreshNow} size="xs" variant="ghost">
-            {t('refreshNow')}
-          </M.Button>
-          <M.Button onClick={() => onExportSnapshot('json')} size="xs" variant="ghost">
-            JSON
-          </M.Button>
-          <M.Button onClick={() => onExportSnapshot('md')} size="xs" variant="ghost">
-            {t('exportMarkdown')}
-          </M.Button>
-          <M.Button onClick={onAddHosts} size="sm" variant="primary">
-            + {t('addHosts')}
-          </M.Button>
         </M.Stack>
       </M.Stack>
 
@@ -756,7 +764,7 @@ export function FleetOverview({
 
                   {/* Core Metric Sparklines + Progress Bars (or RDP/VNC Reachability Probe) */}
                   {isProbe ? (
-                    <M.Box surface="subtle" radius="sm" layout={{ p: 9, gap: 6 }}>
+                    <M.Box surface="subtle" radius="sm" layout={{ px: 9, py: 7, gap: 4 }}>
                       <M.Stack direction="row" gap={6} align="center" justify="between">
                         <M.Text variant="caption" size="xs" tone="muted">
                           {(item.state?.probe?.protocol ?? item.host.protocol ?? 'RDP').toUpperCase()} :
@@ -790,7 +798,7 @@ export function FleetOverview({
                     </M.Box>
                   ) : (
                     <M.Grid columns={2} gap={8} layout={{ width: '100%' }}>
-                      <M.Box surface="subtle" radius="sm" layout={{ p: 9, gap: 5 }}>
+                      <M.Box surface="subtle" radius="sm" layout={{ px: 9, py: 7, gap: 4 }}>
                         <M.Stack direction="row" gap={6} align="center" justify="between">
                           <M.Text variant="caption" size="xs" tone="muted" truncate>
                             {t('metricCpu')}
@@ -807,7 +815,7 @@ export function FleetOverview({
                         </M.Stack>
                         <M.MetricChart
                           variant="sparkline"
-                          height={32}
+                          height={30}
                           rangeMs={rangeMs}
                           intervalMs={intervalMs}
                           endAt={now}
@@ -823,11 +831,11 @@ export function FleetOverview({
                               points: charts.series(points, (p) => p.cpu),
                             },
                           ]}
-                          layout={{ width: '100%', height: 32 }}
+                          layout={{ width: '100%', height: 30 }}
                         />
                       </M.Box>
 
-                      <M.Box surface="subtle" radius="sm" layout={{ p: 9, gap: 5 }}>
+                      <M.Box surface="subtle" radius="sm" layout={{ px: 9, py: 7, gap: 4 }}>
                         <M.Stack direction="row" gap={6} align="center" justify="between">
                           <M.Text variant="caption" size="xs" tone="muted" truncate>{t('metricMemory')}</M.Text>
                           <M.Text
@@ -841,7 +849,7 @@ export function FleetOverview({
                         </M.Stack>
                         <M.MetricChart
                           variant="sparkline"
-                          height={32}
+                          height={30}
                           rangeMs={rangeMs}
                           intervalMs={intervalMs}
                           endAt={now}
@@ -857,7 +865,7 @@ export function FleetOverview({
                               points: charts.series(points, (p) => p.memory),
                             },
                           ]}
-                          layout={{ width: '100%', height: 32 }}
+                          layout={{ width: '100%', height: 30 }}
                         />
                       </M.Box>
 
@@ -881,7 +889,7 @@ export function FleetOverview({
                         </M.Box>
                       </M.Box>
 
-                      <M.Box surface="subtle" radius="sm" layout={{ p: 9, gap: 5 }}>
+                      <M.Box surface="subtle" radius="sm" layout={{ px: 9, py: 7, gap: 4 }}>
                         <M.Stack direction="row" gap={6} align="center" justify="between">
                           <M.Text variant="caption" size="xs" tone="muted" truncate>{t('metricNetwork')}</M.Text>
                           <M.Text variant="mono" size="sm" weight="semibold">

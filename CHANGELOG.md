@@ -2,6 +2,8 @@
 
 ## 0.3.1
 
+- Place panel actions beside the title so search, filters and view controls fit on one line at 1440px. Match the original CPU, memory and latency sparkline heights and metric spacing.
+
 - Give the create and edit panel forms consistent field borders, spacing, and larger actions. Add localized placeholders, an optional description label, and keyboard tab order.
 
 ## 0.3.0
