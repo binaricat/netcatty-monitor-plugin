@@ -39,7 +39,7 @@
 
 **Netcatty 2 (GPUI, plugin API 0.2)**: Open **Settings → Plugins → Browse**, select **Netcatty Monitor** in the official marketplace, and install it. Enable it in **Settings → Plugins**, then open **Monitor** in the Vault sidebar.
 
-For manual installation, download [netcatty-monitor-0.3.1.ncpkg](https://github.com/binaricat/netcatty-monitor-plugin/releases/download/v0.3.1/netcatty-monitor-0.3.1.ncpkg) from the [GPUI v2 release](https://github.com/binaricat/netcatty-monitor-plugin/releases/tag/v0.3.1) and choose **Import .ncpkg** in the plugin manager. If Netcatty reports an older plugin interface and asks for API 0.2.0, check that you downloaded the GPUI package.
+For manual installation, download [netcatty-monitor-0.3.2.ncpkg](https://github.com/binaricat/netcatty-monitor-plugin/releases/download/v0.3.2/netcatty-monitor-0.3.2.ncpkg) from the [GPUI v2 release](https://github.com/binaricat/netcatty-monitor-plugin/releases/tag/v0.3.2) and choose **Import .ncpkg** in the plugin manager. If Netcatty reports an older plugin interface and asks for API 0.2.0, check that you downloaded the GPUI package.
 
 **Netcatty 1 (Electron, plugin API 0.1)**: Use [Monitor 0.2.6](https://github.com/binaricat/netcatty-monitor-plugin/releases/tag/v0.2.6). GitHub’s **Latest** label currently points to this Electron release. GPUI packages are marked **Pre-release** on GitHub.
 

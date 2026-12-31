@@ -2,6 +2,7 @@
 
 ## 0.3.2
 
+- Fix Windows SSH collection through cmd.exe and preserve localized OS names in UTF-8.
 - Align the search field, filter and view switches, dropdowns and panel actions at 28px. Use matching corners and a visible search field border.
 
 ## 0.3.1
