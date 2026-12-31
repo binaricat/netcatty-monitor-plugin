@@ -38,6 +38,25 @@ import {
 
 const HOST_EXEC_MAX_BYTES = 8192;
 
+test('Windows stats emit localized OS captions as UTF-8 on a legacy code page', { skip: process.platform !== 'win32' }, () => {
+  const command = buildWindowsStatsCommand();
+  const encoded = command.match(/-EncodedCommand (\S+)$/);
+  const script = encoded
+    ? Buffer.from(encoded[1], 'base64').toString('utf16le')
+    : command.split('-Command "')[1].slice(0, -1).replaceAll('\\"', '"');
+  const probe = `
+    [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(936)
+    function Get-CimInstance { [pscustomobject]@{ Caption='Windows 专业版'; LastBootUpTime=Get-Date; LoadPercentage=20 } }
+    ${script}
+  `;
+  const result = spawnSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(probe, 'utf16le').toString('base64'),
+  ], { windowsHide: true });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, result.stderr.toString());
+  assert.match(result.stdout.toString('utf8'), /\|OS:Windows 专业版\|/);
+});
+
 test('EVERY POSIX shell collector builder passes /bin/sh -n syntax check', { skip: process.platform === 'win32' }, () => {
   const posixCommands: Array<[string, string]> = [
     ['buildPrimaryStatsCommand', buildPrimaryStatsCommand()],
