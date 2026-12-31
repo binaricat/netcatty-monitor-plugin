@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/binaricat/netcatty-monitor-plugin/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/binaricat/netcatty-monitor-plugin/ci.yml?branch=main&style=flat-square&label=CI&color=10b981" alt="CI Status"></a>
-  <img src="https://img.shields.io/badge/version-v0.2.6-0ea5e9?style=flat-square" alt="Version v0.2.6">
+  <img src="https://img.shields.io/badge/GPUI-API%200.2-0ea5e9?style=flat-square" alt="GPUI API 0.2">
   <img src="https://img.shields.io/badge/Netcatty%20Plugin-Host--Rendered-334155?style=flat-square" alt="Netcatty Host-Rendered Plugin">
   <img src="https://img.shields.io/badge/sandbox-browserOnly-10b981?style=flat-square" alt="Sandbox browserOnly">
   <img src="https://img.shields.io/badge/i18n-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-475569?style=flat-square" alt="EN | 简体中文">
@@ -37,11 +37,11 @@
 
 ## Install in Netcatty
 
-1. Open **Netcatty → Settings → Plugins → Install from GitHub** and enter:
-   ```text
-   binaricat/netcatty-monitor-plugin
-   ```
-2. Or download `netcatty-monitor-0.2.6.ncpkg` from the [latest GitHub Release](https://github.com/binaricat/netcatty-monitor-plugin/releases/latest) and import it via **Settings → Plugins → Manage → Import**.
+**Netcatty 2 (GPUI, plugin API 0.2)**: Open **Settings → Plugins → Browse**, select **Netcatty Monitor** in the official marketplace, and install it. Enable it in **Settings → Plugins**, then open **Monitor** in the Vault sidebar.
+
+For manual installation, download [netcatty-monitor-0.3.1.ncpkg](https://github.com/binaricat/netcatty-monitor-plugin/releases/download/v0.3.1/netcatty-monitor-0.3.1.ncpkg) from the [GPUI v2 release](https://github.com/binaricat/netcatty-monitor-plugin/releases/tag/v0.3.1) and choose **Import .ncpkg** in the plugin manager. If Netcatty reports an older plugin interface and asks for API 0.2.0, check that you downloaded the GPUI package.
+
+**Netcatty 1 (Electron, plugin API 0.1)**: Use [Monitor 0.2.6](https://github.com/binaricat/netcatty-monitor-plugin/releases/tag/v0.2.6). GitHub’s **Latest** label currently points to this Electron release. GPUI packages are marked **Pre-release** on GitHub.
 
 ---
 
@@ -92,7 +92,7 @@ npm run pack
 npm run validate
 ```
 
-The packaged plugin is written to `dist/netcatty-monitor-0.2.6.ncpkg` alongside `dist/SHA256SUMS`.
+The packaged plugin is written to `dist/netcatty-monitor-<version>.ncpkg` alongside `dist/SHA256SUMS`. The version comes from `netcatty.plugin.json`.
 
 ---
 
