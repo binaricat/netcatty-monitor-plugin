@@ -148,6 +148,8 @@ export function buildGpuProbeCommand(): string {
 
 export function buildWindowsStatsCommand(): string {
   const ps = [
+    // The SSH host decodes stdout as UTF-8, regardless of the Windows console code page.
+    `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)`,
     `$os=Get-CimInstance Win32_OperatingSystem`,
     `$cs=Get-CimInstance Win32_ComputerSystem`,
     `$cpu=(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average`,
